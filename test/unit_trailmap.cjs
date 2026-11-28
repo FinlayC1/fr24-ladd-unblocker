@@ -49,12 +49,29 @@ const FAKE_GM = `
     this.cont = document.createElement('div'); this.cont.style.cssText = 'position:absolute;left:0;top:0'; gs.appendChild(this.cont);
     // (the map's own picture: a mid grey, under the panes)
     this.tiles = document.createElement('div'); this.tiles.style.cssText = 'position:absolute;left:-5000px;top:-5000px;width:20000px;height:20000px;background:#808080'; this.cont.appendChild(this.tiles);
+    // (1.4.4: Google's own shapes - polygons - drawn as Google draws them: on the map, with it as it moves and zooms,
+    // the shorter way between two points; and its overlay map types)
+    this.shapes = []; this.overlayMapTypes = new MVCArray();
+    this.shapeCv = document.createElement('canvas'); this.shapeCv.style.cssText = 'position:absolute;left:0;top:0;z-index:50;pointer-events:none'; host.appendChild(this.shapeCv);
     this.panes = {}; ['mapPane', 'overlayLayer', 'markerLayer', 'overlayMouseTarget', 'floatPane'].forEach((n, i) => { const d = document.createElement('div'); d.style.cssText = 'position:absolute;left:0;top:0;z-index:' + (100 + i); this.cont.appendChild(d); this.panes[n] = d; });
     window.__gmap = this; this.place();
   }
   Map.prototype.place = function () { const w = this.host.clientWidth, h = this.host.clientHeight; this.tiles.style.left = (wx(this.c.lng, this.z) - 10000) + 'px'; this.tiles.style.top = (wy(this.c.lat, this.z) - 10000) + 'px'; this.cont.style.left = (w / 2 - wx(this.c.lng, this.z)) + 'px'; this.cont.style.top = (h / 2 - wy(this.c.lat, this.z)) + 'px'; };
   Map.prototype.fire = function (ev, a) { (this.ls[ev] || []).forEach(f => f(a)); };
-  Map.prototype.changed = function () { this.place(); this.fire('bounds_changed'); this.ovs.forEach(o => o.draw()); };
+  Map.prototype.changed = function () { this.place(); this.fire('bounds_changed'); this.ovs.forEach(o => o.draw()); this.drawShapes(); };
+  Map.prototype.drawShapes = function () {
+    const w = this.host.clientWidth, h = this.host.clientHeight, cv = this.shapeCv; if (cv.width !== w) cv.width = w; if (cv.height !== h) cv.height = h;
+    const g = cv.getContext('2d'); g.clearRect(0, 0, w, h);
+    const cx = wx(this.c.lng, this.z), cy = wy(this.c.lat, this.z), W = 256 * Math.pow(2, this.z);
+    for (const p of this.shapes) {
+      g.fillStyle = p.o.fillColor || '#000'; g.globalAlpha = p.o.fillOpacity;
+      for (const path of p.paths) {
+        let lon0 = null; const xy = path.map(ll => { let lo = ll.lng(); if (lon0 !== null) { while (lo - lon0 > 180) lo -= 360; while (lo - lon0 < -180) lo += 360; } lon0 = lo; return [wx(lo, this.z) - cx + w / 2, wy(ll.lat(), this.z) - cy + h / 2]; });
+        for (let k = -3; k <= 3; k++) { g.beginPath(); xy.forEach((q, i) => { if (i) g.lineTo(q[0] + k * W, q[1]); else g.moveTo(q[0] + k * W, q[1]); }); g.closePath(); g.fill(); }
+      }
+    }
+    g.globalAlpha = 1;
+  };
   Map.prototype.getZoom = function () { return this.z; };
   Map.prototype.setZoom = function (z) { this.z = z; this.changed(); };
   Map.prototype.getCenter = function () { return new LatLng(this.c.lat, this.c.lng); };
@@ -64,11 +81,21 @@ const FAKE_GM = `
   Map.prototype.getDiv = function () { return this.host; };
   Map.prototype.fitBounds = function (b) { const w = this.host.clientWidth, h = this.host.clientHeight; let z = 15; for (; z > 1; z--) if (wx(b.e, z) - wx(b.w, z) < w * 0.8 && wy(b.s, z) - wy(b.n, z) < h * 0.8) break; this.z = z; this.c = { lat: latOf((wy(b.s, z) + wy(b.n, z)) / 2, z), lng: (b.w + b.e) / 2 }; this.changed(); };
   Map.prototype.getProjection = function () { return { fromLatLngToPoint: ll => new Point(wx(ll.lng(), 0), wy(ll.lat(), 0)), fromPointToLatLng: p => new LatLng(latOf(p.y, 0), lonOf(p.x, 0)) }; };
+  function MVCArray() { this.a = []; }
+  MVCArray.prototype.push = function (x) { this.a.push(x); }; MVCArray.prototype.getArray = function () { return this.a; }; MVCArray.prototype.removeAt = function (i) { this.a.splice(i, 1); };
+  function Size(w, h) { this.width = w; this.height = h; }
+  function ImageMapType(o) { this.o = o; this.name = o.name; this.opacity = o.opacity; }
+  function Polygon(o) { this.o = Object.assign({}, o); this.paths = []; this.sets = 0; this.map = null; }
+  Polygon.prototype.setPaths = function (p) { this.paths = p; this.sets++; if (this.map) this.map.drawShapes(); };
+  Polygon.prototype.setMap = function (m) { const old = this.map; if (old && old !== m) { old.shapes = old.shapes.filter(x => x !== this); old.drawShapes(); } this.map = m; if (m) { if (m.shapes.indexOf(this) < 0) m.shapes.push(this); m.drawShapes(); } };
+  Polygon.prototype.getMap = function () { return this.map; };
+  function Polyline(o) { this.o = o; this.map = null; (window.__lines = window.__lines || []).push(this); }
+  Polyline.prototype.setMap = function (m) { this.map = m; };
   function OverlayView() {}
   OverlayView.prototype.setMap = function (m) { this.map = m; m.ovs.push(this); this.onAdd(); this.draw(); };
   OverlayView.prototype.getPanes = function () { return this.map.panes; };
   OverlayView.prototype.getProjection = function () { const m = this.map; return { fromLatLngToDivPixel: ll => new Point(wx(ll.lng(), m.z), wy(ll.lat(), m.z)), getWorldWidth: () => 256 * Math.pow(2, m.z) }; };
-  window.google = { maps: { Map, OverlayView, LatLng, LatLngBounds, Point, StyledMapType, MapTypeId: { HYBRID: 'hybrid', ROADMAP: 'roadmap', SATELLITE: 'satellite', TERRAIN: 'terrain' } } };
+  window.google = { maps: { Map, OverlayView, LatLng, LatLngBounds, Point, StyledMapType, Size, ImageMapType, Polygon, Polyline, MapTypeId: { HYBRID: 'hybrid', ROADMAP: 'roadmap', SATELLITE: 'satellite', TERRAIN: 'terrain' } } };
 })();`;
 
 // (FR24's build as this page lists it - stand-ins of the shapes the page part reads, written for this test: the loader
@@ -90,6 +117,7 @@ const HTML = '<!doctype html><html><head><meta charset="utf-8"><link rel="module
       if (/googleMapsProvider-Tst2\.js/.test(u)) return js(PROVIDER);
       if (/aircraftLayerHelpers-Tst3\.js/.test(u)) return js(HELPERS);
       if (/airport_pin_40_blue\.png/.test(u)) return route.fulfill({ status: 404, body: '' });
+      if (/\/json\/tracks/.test(u)) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ A: { n: 'A', d: 'WEST', p: { 0: { lat: 59, lon: -10 }, 1: { lat: 60, lon: -30 }, 2: { lat: 60, lon: -50 } } }, Z: { n: 'Z', d: 'EAST', p: { 0: { lat: 44, lon: -50 }, 1: { lat: 45, lon: -30 }, 2: { lat: 46, lon: -10 } } } }) });
       return route.fulfill({ status: 404, body: '' });
     });
     // (the page part as the userscript puts it in: once the page has its elements)
@@ -144,7 +172,8 @@ const HTML = '<!doctype html><html><head><meta charset="utf-8"><link rel="module
       // (the hole: a dotted line - some of its pixels drawn, faint)
       const a = sp[20], b = sp[21], hole = []; for (let k = 1; k < 20; k++) hole.push(at(a.x + (b.x - a.x) * k / 20, a.y + (b.y - a.y) * k / 20)[3]);
       // (far from the trail: the night's shade only)
-      return { mids, dots, black, opaque, hole, far: at(20, 480) };
+      const sg = window.__gmap.shapeCv.getContext('2d'), sh = sg.getImageData(20, 480, 1, 1).data;
+      return { mids, dots, black, opaque, hole, far: at(20, 480), shade: Array.from(sh) };
     });
     // (the line: blue, laid at 100 of 255 over the night's shade - a pixel's alpha between the line's own and with the
     // night's darkest under it)
@@ -153,11 +182,18 @@ const HTML = '<!doctype html><html><head><meta charset="utf-8"><link rel="module
     check('... the same all along: never darker where two pieces meet', Math.max(...px.mids.map(p => p[3])) - Math.min(...px.mids.map(p => p[3])) <= 6, px.mids.map(p => p[3]));
     check('the dots opaque (their edges smoothed), their own colour - none black', px.dots.every(p => p[3] >= 230 && hex(p[4]).every((v, k) => Math.abs(v - p[k]) <= 3)) && px.black === 0, { dots: px.dots.slice(0, 3), black: px.black });
     check('the hole: a thin dotted line, faint (FR24\'s 100 of 255 at most), along its way', px.hole.slice(3, -3).some(x => x > 20) && px.hole.slice(3, -3).some(x => x < 20) && Math.max(...px.hole.slice(3, -3)) <= 101, px.hole);
-    check('the day and night line off: no shade', px.far[3] === 0, px.far);
+    check('the day and night line off: no shade', px.far[3] === 0 && px.shade[3] === 0, px);
     await post({ op: 'track', pts, cover: 0, set: { night: true } }); await sleep(250);
-    const night = await page.evaluate(() => Array.from(window.__T.clm.cv.getContext('2d').getImageData(20, 480, 1, 1).data));
+    const shadeAt = () => page.evaluate(() => Array.from(window.__gmap.shapeCv.getContext('2d').getImageData(20, 480, 1, 1).data));
+    const night = await shadeAt();
     // (four rings of 25 of 255 each: 1 - (230/255)^4 of black, 85 of 255)
-    check('the day and night line: night there at 06:00 UTC - the shade of its four rings (85 of 255)', Math.abs(night[3] - 85) <= 2 && night[0] === 0, night);
+    check('the day and night line: night there at 06:00 UTC - the shade of its four rings (85 of 255), Google\'s own shapes on the map', Math.abs(night[3] - 85) <= 2 && night[0] === 0, night);
+    const ng = await page.evaluate(() => { const c = window.__T.clm; return { n: (c.night || []).length, on: (c.night || []).every(p => p.getMap() === window.__gmap), op: (c.night || []).map(p => Math.round(p.o.fillOpacity * 255)), canvas: c.cv.getContext('2d').getImageData(20, 480, 1, 1).data[3] }; });
+    check('... four polygons, each FR24\'s 25 of 255 - none of it drawn on the trail\'s sheet', ng.n === 4 && ng.on && ng.op.every(x => x === 25) && ng.canvas === 0, ng);
+    // (1.4.4: the map zoomed and moved: the shapes are the map's - not made again, the shade where it was on the map)
+    const z0 = await page.evaluate(() => { const c = window.__T.clm, m = window.__gmap, ll = m.getCenter(); const sets = c.night.map(p => p.sets); m.setZoom(m.getZoom() + 1); m.setZoom(m.getZoom() - 1); m.setCenter(new window.google.maps.LatLng(ll.lat() + 0.01, ll.lng())); m.setCenter(ll); return { sets, after: c.night.map(p => p.sets) }; });
+    check('zooming in and out and moving: the night not made again (Google moves and scales it with the map)', JSON.stringify(z0.sets) === JSON.stringify(z0.after), z0);
+    check('... and the shade where it was', Math.abs((await shadeAt())[3] - 85) <= 2);
 
     // ---- the pointer over a point: white dot; FR24's tooltip ------------------------------------------------------------
     const hov = async i => page.evaluate(i => { const c = window.__T.clm, s = c.sp[i], r = c.host.getBoundingClientRect(); window.__gmap.fire('mousemove', { domEvent: { clientX: r.left + s.x + 3, clientY: r.top + s.y - 2 } }); }, i);
@@ -191,12 +227,28 @@ const HTML = '<!doctype html><html><head><meta charset="utf-8"><link rel="module
 
     // ---- other settings ----------------------------------------------------------------------------------------------
     await post({ op: 'track', pts, cover: 0, set: { brightness: 100, night: false } }); await sleep(250);
-    const s2 = await page.evaluate(() => { const c = window.__T.clm, g = c.cv.getContext('2d'); return { dim: c.dim.style.opacity, far: Array.from(g.getImageData(20, 480, 1, 1).data) }; });
-    check('brightness 100: no sheet; the day and night line off: no shade', s2.dim === '0' && s2.far[3] === 0, s2);
+    const s2 = await page.evaluate(() => { const c = window.__T.clm, g = window.__gmap.shapeCv.getContext('2d'); return { dim: c.dim.style.opacity, far: Array.from(g.getImageData(20, 480, 1, 1).data), off: c.night.every(p => p.getMap() === null) }; });
+    check('brightness 100: no sheet; the day and night line off: no shade', s2.dim === '0' && s2.far[3] === 0 && s2.off, s2);
     // (the moment played in the day: no shade where the flight is)
     await post({ op: 'track', pts: pts.map(p => [p[0] + 6 * 3600].concat(p.slice(1))), cover: 0, set: { night: true } }); await sleep(250);
-    const day = await page.evaluate(() => Array.from(window.__T.clm.cv.getContext('2d').getImageData(20, 480, 1, 1).data));
+    const day = await shadeAt();
     check('the day and night line: noon there - no shade', day[3] === 0, day);
+    // ---- (1.4.4) the main map's ATC boundaries, charts and oceanic tracks ------------------------------------------
+    await post({ op: 'track', pts, cover: 0, set: { atc: 'green', navdata: 'navaid', atcOp: 60, chartsOp: 100, oceanic: true } }); await sleep(100);
+    const lay = await page.evaluate(() => window.__gmap.overlayMapTypes.getArray().map(t => ({ name: t.name, op: t.opacity, u: t.o.getTileUrl({ x: 21, y: 3 }, 4), bad: t.o.getTileUrl({ x: 1, y: 16 }, 4) })));
+    check('ATC boundaries (green) and navaids on: FR24\'s own tiles of them over the map - the charts under the boundaries, the boundaries at their opacity here', lay.length === 2 && lay[0].u === 'https://tiles.flightradar24.com/navaid/4/5/3/tile.png' && lay[0].op === 1 && lay[1].u === 'https://tiles.flightradar24.com/atc_boundaries_green/4/5/3/tile.png' && Math.abs(lay[1].op - 0.6) < 1e-9 && lay.every(l => l.bad === null), lay);
+    await post({ op: 'track', pts, cover: 0, set: { atc: 'red', navdata: 'none' } }); await sleep(50);
+    const lay2 = await page.evaluate(() => window.__gmap.overlayMapTypes.getArray().map(t => t.o.getTileUrl({ x: 5, y: 3 }, 4)));
+    check('... red boundaries, no charts: those alone', lay2.length === 1 && lay2[0] === 'https://tiles.flightradar24.com/atc_boundaries/4/5/3/tile.png', lay2);
+    check('oceanic tracks on, a flight of long ago (or to come): none drawn - FR24 has only the tracks of now', await page.evaluate(() => !(window.__lines || []).length));
+    const nowS = Math.floor(Date.now() / 1000), recent = pts.map((p, i) => [nowS - 3600 + i * 60].concat(p.slice(1)));
+    await post({ op: 'track', pts: recent, cover: 0, set: { atc: 'none', oceanic: true } }); await sleep(400);
+    // (FR24's own answer at once; this page's - with the monitor's Pacific tracks - later: no userscript here to ask it)
+    await page.waitForFunction(() => (window.__T.clm.otr || []).length >= 2, null, { timeout: 15000 }).catch(() => {});
+    const otr = await page.evaluate(() => ({ n: (window.__T.clm.otr || []).length, ls: (window.__T.clm.otr || []).map(l => ({ on: l.map === window.__gmap, c: l.o.strokeColor, op: Math.round(l.o.strokeOpacity * 255), geo: l.o.geodesic, n: l.o.path.length, w: l.o.strokeWeight })), lay: window.__gmap.overlayMapTypes.getArray().length }));
+    check('... a flight of the last hours: FR24\'s tracks of now, east green, west cyan, 100 of 255, 1 px, along the great circle', otr.n === 2 && otr.ls.every(l => l.on && l.op === 100 && l.geo && l.w === 1 && l.n === 3) && otr.ls.some(l => l.c === '#00ff00') && otr.ls.some(l => l.c === '#00ffff') && otr.lay === 0, otr);
+    await post({ op: 'track', pts: recent, cover: 0, set: { oceanic: false } }); await sleep(50);
+    check('... off: put away', await page.evaluate(() => (window.__lines || []).every(l => l.map === null)));
     // (the main map's style changed meanwhile: taken at the next track)
     await post({ op: 'track', pts, cover: 0, type: 'terrain' }); await sleep(50);
     check('the main map\'s style as it is at the next Play', await page.evaluate(() => window.__T.clm.type === 'terrain' && window.__gmap.o.mapTypeId === 'terrain'));

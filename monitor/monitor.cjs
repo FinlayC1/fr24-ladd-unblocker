@@ -1873,9 +1873,11 @@ const KEEP = createFr24Keep({
 // (light aircraft, helicopters, business jets and every flight in the monitor's areas first: those the log pages and
 // boards here are about)
 function keepPrio(f) {
-  // (1.4.3: a flight FR24 hides - named here as a blocked aircraft's, or one still being named - first, with those
-  // browsers asked about: their logs are what this is for, and FR24 keeps no track of them a browser could read)
-  if (f && (ident.ids.has(f.id) || ident.flights.has(f.id))) return 0;
+  // (1.4.3: a flight FR24 hides - named here as a blocked aircraft's - first, with those browsers asked about: their logs
+  // are what this is for, and FR24 keeps no track of them a browser could read)
+  if (f && ident.ids.has(f.id)) return 0;
+  // (1.4.4: one being named - most of them FR24's own, not hidden - with the light aircraft)
+  if (f && ident.flights.has(f.id)) return 1;
   let cls = ''; try { cls = E.classify({ type: f.type || '' }); } catch (e) { cls = ''; }
   if (/^(heli|piston|glider|turboprop|bizjet|heavybiz)$/.test(cls)) return 1;
   for (const a of CFG.areas || []) if (Array.isArray(a) && Number.isFinite(f.lat) && Number.isFinite(f.lon) && E.dist(a[0], a[1], f.lat, f.lon) <= (a[2] || 250)) return 1;
@@ -2383,10 +2385,15 @@ async function cruiseLoop() { await sleep(90000); for (;;) { const t0 = Date.now
 async function identLoop() { for (;;) { await sleep(30000); try { await identRound(); } catch (e) { log('ident', String(e && e.stack || e)); } } }
 // (1.4.3: the whole tracks of flights come down, and FR24's playback of those asked about - a few a minute, FR24's pushback
 // pausing them with the scans)
+// (1.4.4: at the pace the keeper sets - rising to what FR24 allows - and up to four asked at once, each answered in its
+// own time)
 async function keepLoop() {
   await sleep(120000);
-  const every = () => Math.max(3, 60 / Math.max(0.1, +((CFG.fr24Keep || {}).perMin) || 15)) * 1000;
-  for (;;) { const t0 = Date.now(); if (CFG.fr24Scan && (CFG.fr24Keep || {}).on !== false && Date.now() >= fr24.st.pauseUntil) { try { await KEEP.followOne(); } catch (e) { log('fr24keep', String(e && e.stack || e)); } } await sleep(Math.max(1000, every() * pace() - (Date.now() - t0))); }
+  for (;;) {
+    const t0 = Date.now();
+    if (CFG.fr24Scan && (CFG.fr24Keep || {}).on !== false && Date.now() >= fr24.st.pauseUntil && KEEP.canFollow()) KEEP.followOne().catch(e => log('fr24keep', String(e && e.stack || e)));
+    await sleep(Math.max(300, 60000 / Math.max(1, KEEP.rate()) * pace() - (Date.now() - t0)));
+  }
 }
 async function keepPbLoop() {
   await sleep(150000);
@@ -3403,6 +3410,16 @@ if (require.main === module) {
   setInterval(() => central.prune(), 60000);
   // (1.2.8: the airports asked for lately - their runways' answers made ahead, every minute)
   setInterval(rwyApWarm, 60000);
+  // (1.4.4) the FR24 position stores' days over, their indexes packed (fr24raw.cjs pack) - a day at a time, the newest
+  // first, the work let go of every megabyte; then every ten minutes for the day just over
+  (async () => {
+    await sleep(30000);
+    for (;;) {
+      let did = '';
+      for (const st of [fr24scan, fr24raw, fr24apt]) { try { did = (await st.packNext(Date.now() / 1000, () => sleep(15))) || did; } catch (e) { log('pack', String(e && e.message || e)); } }
+      await sleep(did ? 1000 : 10 * 60000);
+    }
+  })();
   // (1.4.2: each day of the world log's callsign index - world.cjs buildCsi: the newest day without one, a day at a time,
   // two minutes in, then every half minute while there are days to do; a few ms' pause between its blocks)
   let csiBusy = false;

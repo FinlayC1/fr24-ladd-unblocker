@@ -1,4 +1,4 @@
-// FR24 LADD Unblocker 1.4.3 - the page-world part (see src/page.js)
+// FR24 LADD Unblocker 1.4.4 - the page-world part (see src/page.js)
 (function () {
   'use strict';
   // ------------------------------------------------------------------------------------------------------------
@@ -7,7 +7,7 @@
   function pageInterceptor() {
     'use strict';
     var NS = '__tweeksLaddBridge';
-    var BRIDGE_V = "1.4.3";
+    var BRIDGE_V = "1.4.4";
     if (window[NS]) { try { window[NS].hello(); } catch (e) { /* ignore */ } return; }
     // the switches of the LADD Unblock window (the userscript's; kept in localStorage, so known here at document start,
     // and updated by an 'opts' message when one is changed): everything off - nothing of this part is installed but the
@@ -71,6 +71,17 @@
     }
     var stats = { reqLog: reqLog, liveFeed: 0, follow: 0, patched: 0, errors: 0, lastError: '', maskPatched: 0, maskDisabled: false, scans: 0, searchHits: 0, boardHits: 0, details: 0, lists: 0, flightDetails: 0, boardRefreshes: 0, unlocked: 0 };
     var feedHeaders = null;       // request headers of FR24's own LiveFeed requests (device id, platform, ...)
+    // (1.4.4) the public ones (feedHdrPublic: its device id, platform and grpc-web markers - never an authorization or
+    // cookie) as last seen on FR24's map, kept in FR24's own storage: a flight's trail asked for on pages with no map
+    var FEED_KEY = 'tl.feedHdr1';
+    function feedHdrSaved() {
+      try {
+        var o = JSON.parse(localStorage.getItem(FEED_KEY) || 'null'), r = {};
+        if (!o || typeof o !== 'object') return null;
+        for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k) && /^(fr24-[a-z0-9-]+|x-grpc-web|x-user-agent|content-type)$/i.test(k) && typeof o[k] === 'string' && o[k].length < 200) r[k] = o[k];
+        return r['fr24-device-id'] ? r : null;
+      } catch (e) { return null; }
+    }
     var enc = new TextEncoder();
     var fr24ImgSent = {};   // flight id -> FR24's own photos already handed to the userscript
     var dec = new TextDecoder();
@@ -768,6 +779,8 @@
         for (var k = 0; k < pts.length; k++) { var step = pts[k].t - t0 < 1800 || tN - pts[k].t < 3600 ? 15 : 90; if (!thin.length || pts[k].t - thin[thin.length - 1].t >= step || k === pts.length - 1) thin.push(pts[k]); }
         if (thin.length > 1000) { var head = thin.slice(0, 150), tail = thin.slice(-600), mid = thin.slice(150, -600), every = Math.ceil(mid.length / 250); thin = head.concat(mid.filter(function (_, i) { return i % every === 0; }), tail); }
         post('trail', { id: fid, first: pts[0], n: pts.length, maxAlt: maxAlt, pts: thin, at: Date.now(), pb: !!F.pb });
+        // (1.4.4) and FR24's whole trail as its map draws it, every point: for the player and the monitor, which keeps it
+        if (F.follow && !st.synth) trailFull(fid, pts, fs, F, fi0, '');
       }
       // (1.2.4: the aircraft's address and registration, for the squawk it was last heard with)
       if (F.follow) { var aiS = find(fs, F.ai); if (aiS && aiS.wt === 2) { var aiSf = parse(aiS.val), hxS = numOf(aiSf, 1); if (hxS > 0) st.hex = ('000000' + hxS.toString(16)).slice(-6); var rgS = strOf(aiSf, 2); if (rgS) st.reg = rgS.toUpperCase(); } }
@@ -1186,7 +1199,7 @@
         if (!this.__tlOwn && mxPbStandReq(this, url, body)) return;
         if (/fr24\.feed\.api\.v1\.Feed\/LiveFeed(?:$|\?)/.test(url)) {
           if (!this.__tlOwn) {
-            if (this.__tlHeaders && this.__tlHeaders['fr24-device-id'] && !feedHeaders) { feedHeaders = Object.assign({}, this.__tlHeaders); post('feedReady', { hdr: feedHdrPublic() }); }
+            if (this.__tlHeaders && this.__tlHeaders['fr24-device-id'] && !feedHeaders) { feedHeaders = Object.assign({}, this.__tlHeaders); post('feedReady', { hdr: feedHdrPublic() }); try { localStorage.setItem(FEED_KEY, JSON.stringify(feedHdrPublic())); } catch (e) { /* not kept */ } }
             if (this.responseType === 'arraybuffer') {
               installBinary(this, function (b) { return patchLiveFeed(b, false); });
               try { sendBody = patchLiveFeedRequest(body); } catch (e) { sendBody = body; }
@@ -1393,32 +1406,52 @@
       return n;
     }
 
-    function bgFollowTrail(id) {
-      if (!feedHeaders || !id || Date.now() - bgFollowAt < 20000) return;
-      bgFollowAt = Date.now();
+    // (1.4.4) A flight's whole FR24 trail - its follow stream's first frame, every point - handed to the userscript: the
+    // player draws it, the monitor keeps it (FR24's own track, as dense as its map's). Once a flight's trail is out, again
+    // only when it has grown (twenty points and twenty seconds), or ten minutes on. key: the userscript's ask it answers
+    var fullSent = new Map();
+    function trailFull(fid, pts, fs, F, fi0, key) {
+      var o = fullSent.get(fid), now = Date.now();
+      if (!key && o && (now - o.at < 20000 || (pts.length - o.n < 20 && now - o.at < 600000))) return;
+      fullSent.set(fid, { n: pts.length, at: now }); if (fullSent.size > 300) fullSent.delete(fullSent.keys().next().value);
+      var m = {};
+      try { var a = find(fs, F.ai); if (a && a.wt === 2) { var af = parse(a.val), hx = numOf(af, 1), rg = strOf(af, 2), ty = strOf(af, 4); if (hx > 0) m.hex = ('000000' + hx.toString(16)).slice(-6); if (rg) m.reg = rg.toUpperCase(); if (ty) m.type = ty.toUpperCase(); } } catch (e) { /* not named */ }
+      try { var cs = fi0 ? strOf(fi0, 10) : ''; if (cs) m.cs = cs.toUpperCase(); } catch (e) { /* none */ }
+      post('trailFull', { id: fid, pts: pts, m: m, gnd: !!(fi0 && numOf(fi0, 9)), at: now, key: key || '' });
+    }
+    // (key: an ask of the userscript's - the player opening a recent flight - answered whatever comes of it, and not held
+    // to the background's one every 20 s; one every 2 s. The headers: FR24's own, else those kept from its map)
+    var askFollowAt = 0;
+    function bgFollowTrail(id, key) {
+      var hdr = feedHeaders || feedHdrSaved(), nope = function () { if (key) post('trailFull', { id: id, pts: [], m: {}, at: Date.now(), key: key }); };
+      if (!hdr || !id || (key ? Date.now() - askFollowAt < 2000 : Date.now() - bgFollowAt < 20000)) return nope();
+      if (key) askFollowAt = Date.now(); else bgFollowAt = Date.now();
       var b = new Uint8Array([0x0d, id & 255, (id >>> 8) & 255, (id >>> 16) & 255, (id >>> 24) & 255]), x = new XMLHttpRequest(), done = false;
       x.__tlOwn = true;
       x.open('POST', 'https://data-feed.flightradar24.com/fr24.feed.api.v1.Feed/FollowFlight');
-      for (var k in feedHeaders) if (Object.prototype.hasOwnProperty.call(feedHeaders, k)) { try { x.setRequestHeader(k, feedHeaders[k]); } catch (e) { /* ignore */ } }
+      for (var k in hdr) if (Object.prototype.hasOwnProperty.call(hdr, k)) { try { x.setRequestHeader(k, hdr[k]); } catch (e) { /* ignore */ } }
       x.overrideMimeType('text/plain; charset=x-user-defined');
       var bytes = function () { var s = x.responseText || '', u = new Uint8Array(s.length); for (var i = 0; i < s.length; i++) u[i] = s.charCodeAt(i) & 255; return u; };
       var finish = function () {
         if (done) return; done = true;
         try {
           var u = bytes(); try { x.abort(); } catch (e) { /* closed */ }
-          if (u.length < 5 || u[0] !== 0) return;
-          var len = ((u[1] << 24) | (u[2] << 16) | (u[3] << 8) | u[4]) >>> 0; if (u.length < 5 + len) return;
+          if (u.length < 5 || u[0] !== 0) return nope();
+          var len = ((u[1] << 24) | (u[2] << 16) | (u[3] << 8) | u[4]) >>> 0; if (u.length < 5 + len) return nope();
           var fs = parse(u.subarray(5, 5 + len)), pts = [], maxAlt = 0;
           for (var i = 0; i < fs.length; i++) {
             if (fs[i].fn !== 6 || fs[i].wt !== 2) continue;
             var tp = parse(fs[i].val), talt = numOf(tp, 4); if (talt > 2147483647) talt = 0; if (talt > maxAlt) maxAlt = talt;
             pts.push({ t: numOf(tp, 1), lat: fltOf(tp, 2), lon: fltOf(tp, 3), alt: talt, gs: numOf(tp, 5), trk: numOf(tp, 6) });
           }
-          if (pts.length) { pts.sort(function (p, q) { return p.t - q.t; }); post('trail', { id: id, first: pts[0], n: pts.length, maxAlt: maxAlt, pts: pts, at: Date.now(), bg: true }); }
-        } catch (e) { stats.errors++; stats.lastError = String(e); }
+          if (!pts.length) return nope();
+          pts.sort(function (p, q) { return p.t - q.t; }); post('trail', { id: id, first: pts[0], n: pts.length, maxAlt: maxAlt, pts: pts, at: Date.now(), bg: true });
+          var efS = find(fs, FOLLOW.efi), ef0 = null; try { ef0 = efS && efS.wt === 2 ? parse(efS.val) : null; } catch (e) { ef0 = null; }
+          trailFull(id, pts, fs, FOLLOW, ef0, key || '');
+        } catch (e) { stats.errors++; stats.lastError = String(e); nope(); }
       };
       x.onprogress = function () { var s = x.responseText || ''; if (s.length >= 5) { var len = (((s.charCodeAt(1) & 255) << 24) | ((s.charCodeAt(2) & 255) << 16) | ((s.charCodeAt(3) & 255) << 8) | (s.charCodeAt(4) & 255)) >>> 0; if (s.length >= 5 + len) finish(); } };
-      x.onload = finish; x.onerror = function () { done = true; };
+      x.onload = finish; x.onerror = function () { if (!done) { done = true; nope(); } };
       setTimeout(finish, 12000);
       x.send(concat([frameHeader(0, b.length), b]).buffer);
     }
@@ -6997,7 +7030,9 @@
     function noteCard(row, apId, kind, d) {
       if (!row || !d) return; var s = d.schedule || {};
       var cHex = ''; try { cHex = mxRowHex({ id: Number(row), flight: d.flight }); } catch (e) { cHex = ''; }
-      cardInfo.set(Number(row), { fid: d.flight && d.flight.id ? String(d.flight.id) : '', reg: (d.aircraft && d.aircraft.registration) || '', atd: Number(s.atd) || 0, ata: Number(s.ata) || 0, o: Number(d.originId) || 0, dst: Number(d.destinationId) || 0, apId: apId, kind: kind, hex: cHex });
+      // (1.4.4: its flight number, callsign and whether it flies - the card's items, 'cardExtras')
+      cardInfo.set(Number(row), { fid: d.flight && d.flight.id ? String(d.flight.id) : '', reg: (d.aircraft && d.aircraft.registration) || '', atd: Number(s.atd) || 0, ata: Number(s.ata) || 0, o: Number(d.originId) || 0, dst: Number(d.destinationId) || 0, apId: apId, kind: kind, hex: cHex,
+        num: (d.flight && typeof d.flight.number === 'string' && d.flight.number) || '', cs: (d.flight && typeof d.flight.callsign === 'string' && d.flight.callsign) || '', live: !!(d.status && d.status.live) });
       if (cardInfo.size > 600) cardInfo.delete(cardInfo.keys().next().value);
     }
     var fidNum = function (s) { s = String(s || ''); return /^[0-9a-f]{5,8}$/i.test(s) ? parseInt(s, 16) : 0; };
@@ -7158,31 +7193,90 @@
       document.body.appendChild(n); oSetTimeout(function () { try { n.remove(); } catch (e) { /* gone */ } }, 3000);
     }
     function cardShare(w) {
-      var url = cardShareUrl(w); if (!url) return;
+      var url = cardShareUrl2(w); if (!url) return;
       var title = (w.reg || w.cs || 'Flight') + ' - playback';
       if (navigator.share) { navigator.share({ title: title, url: url }).catch(function () { /* closed */ }); return; }
       try { navigator.clipboard.writeText(url).then(function () { cardNote('Link copied'); }, function () { cardNote(url); }); } catch (e) { cardNote(url); }
     }
+    // (1.4.4) Every card, FR24's own as well: FR24's phone layout leaves out "Bookmark flight" and "Bookmark aircraft" (its
+    // card's actions hide them on a phone), and a card without a flight number or schedule its Download and Share. Each
+    // item a card lacks is put in, made from its Playback item: the bookmarks through FR24's own store of them (its list,
+    // its notices; past a free account's one, kept in this browser - mxBookmarks), Download as FR24's track of the flight
+    // (the userscript's trackFile), Share its address - a flight in the air FR24's own live page, else its playback
+    var CARD_BM_ICON = '<svg viewBox="-8 -8 40 40" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.2l2.6 5.5 6 .8-4.4 4.1 1.1 5.9L12 16.6l-5.3 2.9 1.1-5.9-4.4-4.1 6-.8z"/></svg>';
+    var CARD_BM_ON = CARD_BM_ICON.replace('fill="none"', 'fill="#fcd34d"').replace('stroke="currentColor"', 'stroke="#eab308"');
+    var CARD_FN_RE = /^[A-Z0-9]{2,3}\d{1,5}[A-Z]?$/, CARD_REG_RE = /^[A-Z0-9][A-Z0-9-]{1,9}$/;
+    function bmStore() { try { var p = mxPinia(), st = p && p._s && p._s.get('bookmarks'); return st && typeof st.addBookmark === 'function' ? st : null; } catch (e) { return null; } }
+    var bmLoaded = false;
+    function bmLoad() {
+      var st = bmStore(); if (bmLoaded || !st) return; bmLoaded = true;
+      // (FR24 reads its list as its bookmarks open: read once here so a card knows what is bookmarked)
+      if (!(st.count > 0) && !st.loading && typeof st.save === 'function') mxBmList().then(function (j) { try { if (j && j.data) st.save(mxBmMerge(j)); } catch (e) { /* as it was */ } });
+    }
+    function bmOn(type, ident) {
+      var st = bmStore(), L = (st && st.list) || {}, k = String(ident).toUpperCase(), list = type === 'aircraft' ? L.aircraft : L.flights;
+      return (list || []).some(function (it) { return it && String(type === 'aircraft' ? it.registration : it.flight_number).toUpperCase() === k; });
+    }
+    function cardBmLabel(el, type, ident) {
+      var on = bmOn(type, ident), label = on ? 'Remove bookmark - ' + ident : (type === 'aircraft' ? 'Bookmark aircraft - ' : 'Bookmark flight - ') + ident;
+      if (el.dataset.tlOn === (on ? '1' : '0') && el.dataset.tlLabel === label) return;
+      el.dataset.tlOn = on ? '1' : '0'; el.dataset.tlLabel = label;
+      var svg = el.querySelector('svg'); if (svg) { var tmp = document.createElement('span'); tmp.innerHTML = on ? CARD_BM_ON : CARD_BM_ICON; svg.replaceWith(tmp.firstChild); }
+      var w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), t = null;
+      for (var x = w.nextNode(); x; x = w.nextNode()) if (/\S/.test(x.nodeValue)) { t = x; break; }
+      if (t) t.nodeValue = label; else el.appendChild(document.createTextNode(label));
+    }
+    function cardBm(el) {
+      var type = el.dataset.tlType === 'aircraft' ? 'aircraft' : 'flights', ident = String(el.dataset.tlId || '').toUpperCase(); if (!ident) return;
+      var st = bmStore(), on = bmOn(type, ident), done = function () { cardBmLabel(el, type, ident); };
+      if (st) { try { Promise.resolve(on ? st.removeBookmark({ type: type, identifier: ident }) : st.addBookmark({ type: type, identifier: ident })).then(done, done); return; } catch (e) { /* FR24's store would not: asked directly */ } }
+      // (no store of FR24's on the page: FR24's own address, as its store asks it - past its limit kept here, mxBookmarks)
+      window.fetch('https://www.flightradar24.com/webapi/v1/bookmarks', { method: on ? 'DELETE' : 'POST', credentials: 'include', headers: Object.assign({ 'content-type': 'application/json' }, mxBmHdr), body: JSON.stringify({ type: type, identifier: ident }) })
+        .then(function (r) { return r.ok ? r.json() : null; }).then(function (j) { var s2 = bmStore(); if (j && j.data && s2 && typeof s2.save === 'function') s2.save(j); cardNote(j ? (on ? 'Bookmark removed' : 'Bookmark added') : 'Unable to change the bookmark'); done(); }, function () { cardNote('Unable to change the bookmark'); });
+    }
+    // (what a card is of: this script's flight (boardWant), else FR24's as its card's own answer has it)
+    function cardFacts(card) {
+      var w = null; try { w = boardWant(card); } catch (e) { w = null; }
+      var cd = cardInfo.get(rowIdOf(card)) || {}, fid = fidNum(cd.fid);
+      var reg = String((w && w.reg) || cd.reg || regOfCard(card) || '').toUpperCase(), fn = String(cd.num || '').toUpperCase(), cs = String((w && w.cs) || cd.cs || '').toUpperCase();
+      if (!w && fid) w = { id: fid, hex: '', reg: reg, cs: cs, dep: Number(cd.atd) || 0, fr24: true, live: !!cd.live };
+      return { w: w, reg: CARD_REG_RE.test(reg) ? reg : '', fn: CARD_FN_RE.test(fn) ? fn : '' };
+    }
+    function cardHasId(card, id) { return !!card.querySelector('[data-testid="flight-actions__action-' + id + '"]'); }
     function cardExtras() {
       var cards = document.querySelectorAll('[id^="airport_schedule_"], [data-testid^="airport-panel__schedules__flight__"]');
+      if (cards.length) bmLoad();
       for (var i = 0; i < cards.length; i++) {
         var card = cards[i], pb = cardPbItem(card); if (!pb) continue;
-        var w = null; try { w = boardWant(card); } catch (e) { w = null; } if (!w) continue;
-        if (!card.querySelector('.tl-card-dl') && !cardHas(card, /^download csv\/kml$/i)) {
+        var f = cardFacts(card), w = f.w;
+        if (w && !card.querySelector('.tl-card-dl') && !cardHasId(card, 'download_csv_kml') && !cardHas(card, /^download csv\/kml$/i)) {
           var dl = cardItem(pb, 'Download CSV/KML', CARD_DL_ICON, 'tl-card-dl'); pb.parentNode.insertBefore(dl, pb);
           var pick = document.createElement('div'); pick.className = 'tl-card-dlpick'; pick.style.cssText = 'display:none;gap:10px;padding:4px 0 8px 56px';
           ['CSV', 'KML'].forEach(function (k) { var b = document.createElement('button'); b.type = 'button'; b.textContent = k; b.dataset.tlKind = k.toLowerCase(); b.style.cssText = 'border:1px solid currentColor;border-radius:16px;padding:4px 14px;background:none;color:inherit;font:inherit;cursor:pointer'; pick.appendChild(b); });
           dl.style.color = getComputedStyle(pb).color; pick.style.color = getComputedStyle(pb).color;
           pb.parentNode.insertBefore(pick, pb);
         }
-        if (!card.querySelector('.tl-card-share') && !cardHas(card, /^share$/i)) { var sh = cardItem(pb, 'Share', CARD_SHARE_ICON, 'tl-card-share'); pb.parentNode.insertBefore(sh, pb.nextSibling); }
+        if (w && !card.querySelector('.tl-card-share') && !cardHasId(card, 'share') && !cardHas(card, /^share$/i)) { var sh = cardItem(pb, 'Share', CARD_SHARE_ICON, 'tl-card-share'); pb.parentNode.insertBefore(sh, pb.nextSibling); }
+        // (where FR24's own card has them: the aircraft's, then the flight number's, before Download)
+        var dlEl = card.querySelector('.tl-card-dl') || card.querySelector('[data-testid="flight-actions__action-download_csv_kml"]'), anchor = dlEl && dlEl.parentNode === pb.parentNode ? dlEl : pb;
+        [['aircraft', f.reg, 'bookmark-aircraft'], ['flights', f.fn, 'bookmark-flight']].forEach(function (b) {
+          if (!b[1] || cardHasId(card, b[2])) return;
+          var el = card.querySelector('.tl-card-bm[data-tl-type="' + b[0] + '"]');
+          if (el && el.dataset.tlId !== b[1]) { el.remove(); el = null; }
+          if (!el) { el = cardItem(pb, 'Bookmark', CARD_BM_ICON, 'tl-card-bm'); el.dataset.tlType = b[0]; el.dataset.tlId = b[1]; pb.parentNode.insertBefore(el, anchor); }
+          cardBmLabel(el, b[0], b[1]);
+        });
       }
     }
+    // (a flight in the air shared as FR24's own live page of it; else its playback)
+    function cardShareUrl2(w) { return w && w.fr24 && w.live && w.id > 0 ? location.origin + '/' + encodeURIComponent(String(w.cs || w.reg || 'flight').replace(/[^A-Za-z0-9-]/g, '')) + '/' + Number(w.id).toString(16) : cardShareUrl(w); }
     document.addEventListener('click', function (ev) {
       var t = ev.target && ev.target.nodeType === 1 ? ev.target : ev.target && ev.target.parentElement; if (!t || !t.closest) return;
-      var it = t.closest('.tl-card-dl, .tl-card-share, .tl-card-dlpick button'); if (!it) return;
-      var card = it.closest('[id^="airport_schedule_"], [data-testid^="airport-panel__schedules__flight__"]'), w = null; try { w = card ? boardWant(card) : null; } catch (e) { w = null; } if (!w) return;
+      var it = t.closest('.tl-card-dl, .tl-card-share, .tl-card-dlpick button, .tl-card-bm'); if (!it) return;
+      var card = it.closest('[id^="airport_schedule_"], [data-testid^="airport-panel__schedules__flight__"]'); if (!card) return;
       ev.preventDefault(); ev.stopImmediatePropagation();
+      if (it.classList.contains('tl-card-bm')) { cardBm(it); return; }
+      var w = cardFacts(card).w; if (!w) return;
       if (it.classList.contains('tl-card-share')) { cardShare(w); return; }
       if (it.classList.contains('tl-card-dl')) { var pk = it.nextElementSibling; if (pk && pk.classList.contains('tl-card-dlpick')) pk.style.display = pk.style.display === 'none' ? 'flex' : 'none'; return; }
       cardSave(w, it.dataset.tlKind === 'kml' ? 'kml' : 'csv');
@@ -7208,7 +7302,7 @@
     // tip - only where the main map has "Show trail tooltip" on, in the main map's units. And the map as the main map
     // has it ('set', 06-classic clMainSet): its style (FR24's own styles of Google's map read from FR24's build, on
     // FR24's server), its brightness, its day and night line at the moment played
-    var clm = { map: null, host: null, ov: null, cv: null, pv: null, lv: null, dim: null, tip: null, tipBody: null, tipOff: 0, pts: [], cols: [], sp: [], o: null, d: null, route: false, follow: false, pos: null, cover: 0, hover: -1, icon: null, iconFor: '', due: false, gm: null, tbl: null, pin: null, t: 0, type: 'hybrid', set: { style: 'hybrid', brightness: 100, night: false, tip: true, alt: 'ft', spd: 'kt' }, fs: null, fsP: null, col: null, colP: null, srcs: null, gap: 300 };
+    var clm = { map: null, host: null, ov: null, cv: null, pv: null, lv: null, dim: null, tip: null, tipBody: null, tipOff: 0, pts: [], cols: [], sp: [], o: null, d: null, route: false, follow: false, pos: null, cover: 0, hover: -1, icon: null, iconFor: '', due: false, gm: null, tbl: null, pin: null, t: 0, type: 'hybrid', set: { style: 'hybrid', brightness: 100, night: false, tip: true, alt: 'ft', spd: 'kt', atc: 'none', navdata: 'none', oceanic: false, atcOp: 100, chartsOp: 100 }, night: null, nightKey: '', layersKey: '', layerTypes: [], otr: [], otrP: null, fs: null, fsP: null, col: null, colP: null, srcs: null, gap: 300 };
     function clmGoogle() {
       if (clm.gm) return clm.gm;
       clm.gm = new Promise(function (res) {
@@ -7394,17 +7488,74 @@
       var gl = B[1] + (A[1] - B[1]) * (180 - B[0]) / (A[0] + 360 - B[0]), E = north ? CLM_MERC : -CLM_MERC;
       return [[-180, gl]].concat(s, [[180, gl], [180, E], [-180, E]]);
     }
-    function clmNight(g, v) {
-      var ms = (clm.t > 0 ? Math.floor(clm.t / 60) * 60 : Math.floor(Date.now() / 60000) * 60) * 1000, sun = clmSun(ms), c = { lat: -sun.lat, lon: sun.lon + (sun.lon > 0 ? -180 : 180) };
-      g.fillStyle = 'rgba(0,0,0,' + (25 / 255) + ')';
-      CLM_NIGHT.forEach(function (n) {
-        var ring = clmRing(c, n).map(function (q) { return v.px(q[1], q[0]); }), x0 = Infinity, x1 = -Infinity;
-        ring.forEach(function (q) { if (q.x < x0) x0 = q.x; if (q.x > x1) x1 = q.x; });
-        for (var k = -3; k <= 3; k++) {
-          var dx = k * v.ww; if (x1 + dx < 0 || x0 + dx > v.w) continue;
-          g.beginPath(); ring.forEach(function (q, i) { if (i) g.lineTo(q.x + dx, q.y); else g.moveTo(q.x + dx, q.y); }); g.closePath(); g.fill();
-        }
-      });
+    // (1.4.4) The night as Google's own shapes on the map - four, each FR24's 25 of 255 of black: the map moves and scales
+    // them with itself, so they stay where they are on it as it zooms (1.4.3 drew them on a sheet the size of the view,
+    // drawn again only once the zoom was over: the shade slid about at every turn of the wheel). Made again only when the
+    // minute played changes. A ring about a pole is closed along the map's edge in steps of 60 degrees (Google draws the
+    // shorter way between two points)
+    function clmGPath(ring) {
+      var gm = window.google.maps, k = ring.length;
+      if (k >= 4 && ring[k - 2][0] === 180 && ring[k - 1][0] === -180 && Math.abs(ring[k - 1][1]) === CLM_MERC) { var E = ring[k - 1][1]; ring = ring.slice(0, k - 2).concat([[180, E], [120, E], [60, E], [0, E], [-60, E], [-120, E], [-180, E]]); }
+      return ring.map(function (q) { return new gm.LatLng(q[1], q[0]); });
+    }
+    function clmNight() {
+      var m = clm.map; if (!m || !window.google || !window.google.maps || typeof window.google.maps.Polygon !== 'function') return;
+      if (!clm.set.night) { (clm.night || []).forEach(function (p) { p.setMap(null); }); clm.nightKey = ''; return; }
+      var gm = window.google.maps, minute = clm.t > 0 ? Math.floor(clm.t / 60) : Math.floor(Date.now() / 60000), key = String(minute);
+      if (!clm.night) clm.night = CLM_NIGHT.map(function () { return new gm.Polygon({ strokeWeight: 0, strokeOpacity: 0, fillColor: '#000000', fillOpacity: 25 / 255, clickable: false, zIndex: 0 }); });
+      if (key === clm.nightKey) return;
+      clm.nightKey = key;
+      var sun = clmSun(minute * 60000), c = { lat: -sun.lat, lon: sun.lon + (sun.lon > 0 ? -180 : 180) };
+      CLM_NIGHT.forEach(function (n, i) { clm.night[i].setPaths([clmGPath(clmRing(c, n))]); clm.night[i].setMap(m); });
+    }
+    // (1.4.4) The main map's ATC boundaries (red, green or blue) and aeronautical charts (high, low, navaids): FR24's own
+    // pictures from its tile server, as its map shows them, at its opacity for them here (the sliders 'mxOpCss' adds)
+    var CLM_TILES = 'https://tiles.flightradar24.com', CLM_NAV = { high_altitude: 'navdata_ha', low_altitude: 'navdata_la', navaid: 'navaid' };
+    function clmTileType(layer, op) {
+      var gm = window.google.maps;
+      return new gm.ImageMapType({ name: layer, tileSize: new gm.Size(256, 256), maxZoom: 22, opacity: op / 100, getTileUrl: function (c, z) {
+        var n = Math.pow(2, z); if (!c || c.y < 0 || c.y >= n) return null;
+        return CLM_TILES + '/' + layer + '/' + z + '/' + (((c.x % n) + n) % n) + '/' + c.y + '/' + ((window.devicePixelRatio || 1) > 1 ? 'tile@2x.png' : 'tile.png');
+      } });
+    }
+    function clmLayers() {
+      var m = clm.map, gm = window.google && window.google.maps; if (!m || !gm || typeof gm.ImageMapType !== 'function' || !m.overlayMapTypes) return;
+      var c = clm.set, want = [], nav = CLM_NAV[c.navdata] || '', atc = c.atc && c.atc !== 'none' ? (c.atc === 'green' ? 'atc_boundaries_green' : c.atc === 'blue' ? 'atc_boundaries_blue' : 'atc_boundaries') : '';
+      if (nav) want.push([nav, c.chartsOp || 100]);
+      if (atc) want.push([atc, c.atcOp || 100]);
+      var key = want.map(function (w) { return w.join(':'); }).join('|'); if (key === clm.layersKey) return;
+      clm.layersKey = key;
+      var ov = m.overlayMapTypes;
+      (clm.layerTypes || []).forEach(function (t) { var a = ov.getArray(), i = a.indexOf(t); if (i >= 0) ov.removeAt(i); });
+      clm.layerTypes = want.map(function (w) { var t = clmTileType(w[0], w[1]); ov.push(t); return t; });
+    }
+    // (1.4.4) The main map's oceanic tracks - FR24's own answer for them (this page's: FR24's where it gives one, else the
+    // day's NAT and PACOTS messages) - as FR24 draws them: east green, west cyan, at 100 of 255, along the great circle.
+    // The tracks of now only, so only on a flight of the last eighteen hours
+    function clmOceanic() {
+      var m = clm.map, gm = window.google && window.google.maps; if (!m || !gm || typeof gm.Polyline !== 'function') return;
+      var last = clm.pts.length ? clm.pts[clm.pts.length - 1][0] : 0, ago = Date.now() / 1000 - last, on = !!clm.set.oceanic && last > 0 && ago < 18 * 3600 && ago > -3600;
+      (clm.otr || []).forEach(function (p) { p.setMap(on ? m : null); });
+      if (!on || clm.otrP) return;
+      // (FR24's own answer drawn as it comes; this page's - FR24's with the Pacific's tracks, or built here where FR24 gives
+      // none - put in its place when it is in: it waits on the monitor)
+      var url = 'https://www.flightradar24.com/json/tracks', final = false;
+      var draw = function (j, merged) {
+        if (!j || typeof j !== 'object' || (final && !merged)) return;
+        var lines = [];
+        Object.keys(j).forEach(function (k) {
+          var t = j[k], pts = t && t.p && typeof t.p === 'object' ? Object.keys(t.p).map(function (i) { return t.p[i]; }) : [];
+          var path = pts.filter(function (q) { return q && isFinite(Number(q.lat)) && isFinite(Number(q.lon)); }).map(function (q) { return new gm.LatLng(Number(q.lat), Number(q.lon)); });
+          if (path.length >= 2) lines.push(new gm.Polyline({ path: path, geodesic: true, strokeColor: t.d === 'WEST' ? '#00ffff' : '#00ff00', strokeOpacity: 100 / 255, strokeWeight: 1, clickable: false, zIndex: 1 }));
+        });
+        if (!lines.length) return;
+        if (merged) final = true;
+        (clm.otr || []).forEach(function (p) { p.setMap(null); });
+        clm.otr = lines; clmOceanic();
+      };
+      var json = function (r) { return r && r.ok ? r.json() : null; };
+      clm.otrP = window.fetch(url, { credentials: 'include' }).then(json).then(function (j) { draw(j, true); }).catch(function () { clm.otrP = clm.otr.length ? clm.otrP : null; });
+      oFetch.call(window, url, { credentials: 'include' }).then(json).then(function (j) { draw(j, false); }).catch(function () { /* this page's then */ });
     }
     function clmSoon() { if (clm.due) return; clm.due = true; requestAnimationFrame(function () { clm.due = false; clmDraw(); }); }
     function clmOverlay() {
@@ -7434,7 +7585,9 @@
       var w = clm.host.clientWidth, h = clm.host.clientHeight, c = proj.fromLatLngToDivPixel(map.getCenter()), L = c.x - w / 2, T = c.y - h / 2, r = window.devicePixelRatio || 1;
       [clm.cv, clm.pv].forEach(function (x) { x.style.left = L + 'px'; x.style.top = T + 'px'; x.style.width = w + 'px'; x.style.height = h + 'px'; var W = Math.round(w * r), H = Math.round(h * r); if (x.width !== W) x.width = W; if (x.height !== H) x.height = H; });
       if (clm.lv) { var LW = Math.round(w * r), LH = Math.round(h * r); if (clm.lv.width !== LW) clm.lv.width = LW; if (clm.lv.height !== LH) clm.lv.height = LH; }
-      if (clm.dim) { var ds = clm.dim.style; ds.left = L + 'px'; ds.top = T + 'px'; ds.width = w + 'px'; ds.height = h + 'px'; }
+      // (1.4.4: the brightness's sheet nine views wide and high about the view - the map scales its panes as it zooms, and a
+      // sheet the size of the view left the map's edges bright until the zoom was over)
+      if (clm.dim) { var ds = clm.dim.style; ds.left = (L - 4 * w) + 'px'; ds.top = (T - 4 * h) + 'px'; ds.width = 9 * w + 'px'; ds.height = 9 * h + 'px'; }
       var ww = proj.getWorldWidth(), gm = window.google.maps;
       // (a flight across the date line: its longitudes run on - the whole track put by the world nearest the view)
       var px = function (lat, lon) { var p = proj.fromLatLngToDivPixel(new gm.LatLng(lat, lon, true)); return { x: p.x - L, y: p.y - T }; };
@@ -7454,8 +7607,8 @@
       var v = clmView(); if (!v) return;
       var g = clm.cv.getContext('2d'); g.setTransform(v.r, 0, 0, v.r, 0, 0); g.clearRect(0, 0, v.w, v.h);
       var P = clm.pts, cols = clm.cols, sp = clm.sp = P.map(function (p) { return v.px(p[1], p[2]); }), A = 100 / 255;
-      // (the main map's day and night line, at the moment played)
-      if (clm.set.night) { try { clmNight(g, v); } catch (e) { /* no line */ } }
+      // (the main map's day and night line, at the moment played: Google's own shapes - clmNight)
+      try { clmNight(); } catch (e) { /* no line */ }
       // (the great circle between its airports, as FR24's map draws a flight's route: a thin dark dashed line)
       if (clm.route && clm.o && clm.d) {
         g.beginPath(); for (var k = 0; k <= 96; k++) { var gc = clmGc(clm.o, clm.d, k / 96), gp = v.px(gc[0], gc[1]); if (k) g.lineTo(gp.x, gp.y); else g.moveTo(gp.x, gp.y); }
@@ -7574,8 +7727,14 @@
       if (typeof s.tip === 'boolean') c.tip = s.tip;
       if (s.alt === 'ft' || s.alt === 'm') c.alt = s.alt;
       if (CLM_SPD[s.spd]) c.spd = s.spd;
+      // (1.4.4: its ATC boundaries, charts and oceanic tracks, and the opacity of the first two)
+      if (/^(?:none|red|green|blue)$/.test(String(s.atc))) c.atc = s.atc;
+      if (/^(?:none|high_altitude|low_altitude|navaid)$/.test(String(s.navdata))) c.navdata = s.navdata;
+      if (typeof s.oceanic === 'boolean') c.oceanic = s.oceanic;
+      ['atcOp', 'chartsOp'].forEach(function (k) { var v = Number(s[k]); if (isFinite(v) && v >= 5 && v <= 100) c[k] = Math.round(v); });
       if (!c.tip) clmTipHide(true);
       clmBright();
+      try { clmLayers(); clmOceanic(); } catch (e) { /* as they were */ }
     }
     function clmOp(d) {
       var op = d.op;
@@ -7596,6 +7755,7 @@
             clmColFn();
           }
           clmType(d.type || clm.set.style || 'hybrid');
+          try { clmLayers(); } catch (e) { /* none */ }
           post('clMapSt', { ok: true });
         });
         return;
@@ -7606,6 +7766,7 @@
         // (the main map's style as it is now - or the toolbar's, chosen on this page)
         if (typeof d.type === 'string' && d.type && d.type !== clm.type) clmType(d.type);
         clm.pts = Array.isArray(d.pts) ? d.pts : []; clm.o = d.o || null; clm.d = d.d || null; clm.cover = Number(d.cover) || 0; clm.hover = -1; clm.pos = null;
+        try { clmOceanic(); } catch (e) { /* none */ }
         clm.cols = clm.pts.map(function (p) { return clmCol(p[3]); });
         clm.t = clm.pts.length ? Number(clm.pts[0][0]) || 0 : 0;
         // (a hole: FR24's two minutes unheard, in a track of a position a minute or closer (FR24's own); five minutes in
@@ -7692,7 +7853,7 @@
       }
       else if (d.__tweeksLadd === 'boardArch') acceptBoardArch(d);
       else if (d.__tweeksLadd === 'mxGot') mxGotMsg(d);
-      else if (d.__tweeksLadd === 'needTrail') bgFollowTrail(Number(d.id) || 0);
+      else if (d.__tweeksLadd === 'needTrail') bgFollowTrail(Number(d.id) || 0, typeof d.key === 'string' && /^l\d{1,9}$/.test(d.key) ? d.key : '');
       else if (d.__tweeksLadd === 'pubIds') { (d.rows || []).forEach(function (r) { if (r && r[0]) pubIds.set(String(r[0]).toUpperCase(), { o: r[1] || '', a: Number(r[2]) || 0, m: r[3] || '', c: Number(r[4]) || 0 }); }); if (pubIds.size > 30000) { var drop = pubIds.size - 25000; pubIds.forEach(function (v, k) { if (drop-- > 0) pubIds.delete(k); }); } }
       else if (d.__tweeksLadd === 'photoReq') { if (d.hex) fetchPhotos(d.hex, d.reg, !!d.pri); }
       // (OpenStreetMap's Overpass answers a browser's own request; the userscript asks it through here)
@@ -7755,7 +7916,7 @@
       return { req: req, resp: resp, stats: function () { return stats; }, v: 1 };
     })();
     window[NS] = { resolved: resolved, routes: routes, naRecs: naRecs, naRoutes: naRoutes, telem: telem, hist: hist, lastPos: lastPos, photoCache: photoCache, psCache: psCache, stats: stats, fetchPhotos: fetchPhotos, hello: function () { post('ready', { oaWant: oaWant, stats: stats, feedReady: !!feedHeaders, v: BRIDGE_V }); }, v: BRIDGE_V };
-    if (window.__tlTestHook) try { window.__tlTestHook({ clm: clm, clmOp: clmOp, clmSet: clmSet, clmLitAt: clmLitAt, clmLitJson: clmLitJson, clmSun: clmSun, clmRing: clmRing, clmNum: clmNum, clmCol: clmCol, clmStyles: clmStyles, clmColFn: clmColFn, clmChunk: clmChunk, mxPbRelPut: mxPbRelPut, mxPbVeilFail: mxPbVeilFail, cardItem: cardItem, cardPbItem: cardPbItem, mxPbPhoneUrl: mxPbPhoneUrl, iconNote: iconNote, iconFor: iconFor, mxPbFlightMsg: mxPbFlightMsg, mxPbTag: mxPbTag, mxPbRunways: mxPbRunways, mxPbBadges: mxPbBadges, noteCard: noteCard, mxPbVeilOn: mxPbVeilOn, mxPbVeilOff: mxPbVeilOff, mxPbLogId: mxPbLogId, mxPbLinkId: mxPbLinkId, mxPbEnrich: mxPbEnrich, mxPbInfo: mxPbInfo, mxPbBackLabel: mxPbBackLabel, mxPbBackTo: mxPbBackTo, mxSec: mxSec, csOf: csOf, patchTopFlights: patchTopFlights, onTopGot: onTopGot, topNames: topNames, fillFlightList: fillFlightList, routeRows: routeRows, liveDestFix: liveDestFix, hist: hist, preloaded: function () { return preloaded; }, parse: parse, photoFits: photoFits, makerOf: makerOf, patchFollow: patchFollow, patchFlightMsg: patchFlightMsg, pushFollow: pushFollow, followSt: function () { return followSt; }, setFollowSt: function (s) { followSt = s; }, shownPhotos: shownPhotos, photoCache: photoCache, FOLLOW: FOLLOW, DETAILS: DETAILS, fLen: fLen, fStr: fStr, fVar: fVar, patchFlight: patchFlight, patchLiveFeed: patchLiveFeed, fr24Named: fr24Named, psState: function () { return { q: psQ.length, busy: psBusy, last: psLast, blockedFor: Math.max(0, psBlockedUntil - Date.now()), pri: Array.from(psPri), jobs: photoJobs.size, head: psQ.slice(0, 3).map(function (j) { return j.hex; }) }; }, acceptPubTel: acceptPubTel, pubTelFor: pubTelFor, fillNativeCard: fillNativeCard, regsOfCallsign: regsOfCallsign, categoryOf: categoryOf, placeShort: placeShort, nativeFill: nativeFill, natInfo: natInfo, addArch: addArch, acceptBoardArch: acceptBoardArch, telem: telem, b64Encode: b64Encode, b64DecodeInto: b64DecodeInto, frameHeader: frameHeader, concat: concat, varintInt32: varintInt32, PLAYBACK: PLAYBACK, patchPlayback: patchPlayback, patchPlaybackRequest: patchPlaybackRequest, pbRoutes: pbRoutes, pbTelAt: pbTelAt, setPbTrace: function (t) { pbTrace = t; }, patchList: patchList, acceptSites: acceptSites, listSig: listSig, mergeRoutes: mergeRoutes, applyRoutes: applyRoutes, routesAdd: routesAdd, applyAirport: applyAirport, applyBoardPage: applyBoardPage, applyStats: applyStats, mergeFlights: mergeFlights, apData: apData, telAt: telAt, noteTelem: noteTelem, pbTraceOf: function () { return pbTrace; }, logoOf: logoOf, archDetail: archDetail, tsOf: tsOf, noteAirportJson: noteAirportJson, rwyOf: rwyOf, rwyPanel: rwyPanel, panelTick: panelTick, panelData: panelData, promoSlots: promoSlots, acceptAirportPanel: acceptAirportPanel, unlockRunways: unlockRunways, mvRows: mvRows, mvKept: mvKept, dayOf: dayOf, pbPanelTick: pbPanelTick, logoFix: logoFix, liveEntries: liveEntries, pbPos: pbPos, unlockFeed: unlockFeed, derivedVs: derivedVs, altHist: altHist, acceptAir: acceptAir, airCache: airCache, flushAir: flushAir, airWant: function () { return airWant; }, lastPos: lastPos, resolved: resolved, stats: stats, pbFind: pbFind, inBar: inBar, pbBlk: pbBlk, cardInfo: cardInfo, boardRowsSeen: boardRowsSeen, archById: archById, placeBoard: placeBoard, stopBoardHold: stopBoardHold, needBoardArch: needBoardArch, mx: mx, mxPatchCore: mxPatchCore, mxAuth: mxAuth, mxNatList: mxNatList, mxTrackOk: mxTrackOk, stripRestriction: stripRestriction, mxBmMerge: mxBmMerge, mxBmItem: mxBmItem, mxMonTile: mxMonTile, mxMonOr: mxMonOr, mxPinVer: mxPinVer, mxAirportHistory: mxAirportHistory, mxHistItems: mxHistItems, mxTrackFile: mxTrackFile, mxDataTick: mxDataTick, mxPbProps: mxPbProps, mxPbShow: mxPbShow, mxPbStandIn: mxPbStandIn, mxPbReadAt: mxPbReadAt, mxPbStand: mxPbStand, mxBoardRwy: mxBoardRwy, reqIdOf: reqIdOf, mxPbOpen: mxPbOpen, mxPbTake: mxPbTake, setNav: function (f) { mxNav = f; }, mxPbAway: mxPbAway, mxLegacyPbJson: mxLegacyPbJson, mxLegacyPb: mxLegacyPb, mxPbFlags: mxPbFlags, mxPbSynId: mxPbSynId, mxPbParam: mxPbParam, setPbWanted: function (v) { mxPbWanted = v; }, mxPlans: function () { return mxPlans; }, mxLiveRunways: mxLiveRunways, mxRwy: mxRwy, mxSetApply: mxSetApply, mxSetNote: mxSetNote, mxSetKept: mxSetKept, mxLastClicked: mxLastClicked, mxLcList: mxLcList, onLcClick: onLcClick, mxLcFill: mxLcFill, cardRwy: cardRwy, naEndsFill: naEndsFill, onEndsGot: onEndsGot, naEnds: naEnds, boardWant: boardWant, mxLegacyImages: mxLegacyImages, rwyInUse: rwyInUse, windOfText: windOfText, mxRwyAirport: mxRwyAirport, mxRwyByHex: mxRwyByHex, mxRowHex: mxRowHex, mxDataEnds: mxDataEnds, rwyUsePanel: rwyUsePanel, apWxPanel: apWxPanel, apWxData: apWxData, apWxOf: apWxOf, mxApWxAdd: mxApWxAdd, vsNoLock: vsNoLock, statsUsage: statsUsage, statsMoves: statsMoves, apDataOf: apDataOf, acceptOa: acceptOa, oaAirportJson: oaAirportJson, oaMap: oaMap, oaRefs: fr24Refs, setOaBase: function (b) { oaBase = b; oaShown = 'x'; }, oaStoreRow: oaStoreRow, setViewBox: function (b) { viewBox = b; }, oaView: oaView, sunTimes: sunTimes, tzText: tzText, panelCodeFields: panelCodeFields, oaLinkPressed: oaLinkPressed, oaRefHref: oaRefHref, acceptOaOne: acceptOaOne, oaLost: function () { return oaLost; }, acceptOaFrom: acceptOaFrom, oaCodeLine: oaCodeLine, noteFr24Codes: noteFr24Codes, oaDupe: oaDupe, dirTick: dirTick, acceptOaDir: acceptOaDir, searchMerge: searchMerge, apSearchMerge: apSearchMerge, oaMatchRows: oaMatchRows, oaOneGet: oaOneGet, oaFillTables: oaFillTables, refOf: refOf, fieldShortName: fieldShortName, closestMerge: closestMerge, heliText: heliText, oaFast: function () { return oaFast; }, setOaNav: function (f) { oaNav = f; }, oaWantNow: function () { return oaWant; }, oaApi: oaApi, oaPageReq: oaPageReq, oaPageOf: oaPageOf, acMerge: acMerge, acStrip: acStrip, acMergeAdd: acMergeAdd, acSig: acSig, acDirFastPage: acDirFastPage, dirFastPage: dirFastPage, dirApply: dirApply, dirKeyOf: dirKeyOf, veilOn: veilOn, veilOff: veilOff, mxBmOaWx: mxBmOaWx, apWxFr24: apWxFr24, bmCodesTick: bmCodesTick, oaIataMode: oaIataMode, acPageReq: acPageReq, acPageOf: acPageOf, acPaginator: acPaginator, acTick: acTick, acceptAcDir: acceptAcDir, acceptAcPage: acceptAcPage, acAskPage: acAskPage, acLinkPressed: acLinkPressed, acceptAcFrom: acceptAcFrom, setAcNav: function (f) { acNav = f; }, acAddGet: acAddGet, acRefGet: acRefGet, statsUnlock: statsUnlock, onApWxGot: onApWxGot, mxStat: function () { return mx; }, mxTracksPac: mxTracksPac, mxPacParse: mxPacParse, mxPacots: mxPacots, acLegDir: acLegDir, acLegPage: acLegPage, acLegTick: acLegTick, acMaker: acMaker, acMakers: acMakers, patchListFor: patchList, listRowsFor: listRowsFor, listApCompact: listApCompact, listUnknown: listUnknown, setPac: function (o) { mxPac = { at: Date.now(), o: o }; }, rwyUseData: rwyUseData, rwyUseWant: rwyUseWant, cardRwyFill: cardRwyFill, rwyUseKept: rwyUseKept, mxLcTick: mxLcTick, mxBmMax: mxBmMax, mxNatParse: mxNatParse, mxAirsigList: mxAirsigList, mxStations: mxStations, mxLightning: mxLightning, mxLx: mxLx, mxFetch: mxFetch, mxWxText: mxWxText, mxWxKind: mxWxKind, mxCsv: mxCsv, patchLiveFeedRequest: patchLiveFeedRequest, mxCats: mxCats, mxOp: mxOp, mxLevels: mxLevels, mxNearest: mxNearest, MX_ICE: MX_ICE, MX_TURB: MX_TURB, mxWafsUrl: mxWafsUrl, routes: routes, setCurFollow: function (id) { curFollowId = id; } }); } catch (e) { /* ignore */ }
+    if (window.__tlTestHook) try { window.__tlTestHook({ clm: clm, clmOp: clmOp, clmSet: clmSet, clmLitAt: clmLitAt, clmLitJson: clmLitJson, clmSun: clmSun, clmRing: clmRing, clmNum: clmNum, clmCol: clmCol, clmStyles: clmStyles, clmColFn: clmColFn, clmChunk: clmChunk, mxPbRelPut: mxPbRelPut, mxPbVeilFail: mxPbVeilFail, cardItem: cardItem, cardPbItem: cardPbItem, mxPbPhoneUrl: mxPbPhoneUrl, iconNote: iconNote, iconFor: iconFor, mxPbFlightMsg: mxPbFlightMsg, mxPbTag: mxPbTag, mxPbRunways: mxPbRunways, mxPbBadges: mxPbBadges, noteCard: noteCard, cardExtras: cardExtras, cardFacts: cardFacts, bmOn: bmOn, bmStore: bmStore, trailFull: trailFull, bgFollowTrail: bgFollowTrail, feedHdrSaved: feedHdrSaved, clmGPath: clmGPath, mxPbVeilOn: mxPbVeilOn, mxPbVeilOff: mxPbVeilOff, mxPbLogId: mxPbLogId, mxPbLinkId: mxPbLinkId, mxPbEnrich: mxPbEnrich, mxPbInfo: mxPbInfo, mxPbBackLabel: mxPbBackLabel, mxPbBackTo: mxPbBackTo, mxSec: mxSec, csOf: csOf, patchTopFlights: patchTopFlights, onTopGot: onTopGot, topNames: topNames, fillFlightList: fillFlightList, routeRows: routeRows, liveDestFix: liveDestFix, hist: hist, preloaded: function () { return preloaded; }, parse: parse, photoFits: photoFits, makerOf: makerOf, patchFollow: patchFollow, patchFlightMsg: patchFlightMsg, pushFollow: pushFollow, followSt: function () { return followSt; }, setFollowSt: function (s) { followSt = s; }, shownPhotos: shownPhotos, photoCache: photoCache, FOLLOW: FOLLOW, DETAILS: DETAILS, fLen: fLen, fStr: fStr, fVar: fVar, patchFlight: patchFlight, patchLiveFeed: patchLiveFeed, fr24Named: fr24Named, psState: function () { return { q: psQ.length, busy: psBusy, last: psLast, blockedFor: Math.max(0, psBlockedUntil - Date.now()), pri: Array.from(psPri), jobs: photoJobs.size, head: psQ.slice(0, 3).map(function (j) { return j.hex; }) }; }, acceptPubTel: acceptPubTel, pubTelFor: pubTelFor, fillNativeCard: fillNativeCard, regsOfCallsign: regsOfCallsign, categoryOf: categoryOf, placeShort: placeShort, nativeFill: nativeFill, natInfo: natInfo, addArch: addArch, acceptBoardArch: acceptBoardArch, telem: telem, b64Encode: b64Encode, b64DecodeInto: b64DecodeInto, frameHeader: frameHeader, concat: concat, varintInt32: varintInt32, PLAYBACK: PLAYBACK, patchPlayback: patchPlayback, patchPlaybackRequest: patchPlaybackRequest, pbRoutes: pbRoutes, pbTelAt: pbTelAt, setPbTrace: function (t) { pbTrace = t; }, patchList: patchList, acceptSites: acceptSites, listSig: listSig, mergeRoutes: mergeRoutes, applyRoutes: applyRoutes, routesAdd: routesAdd, applyAirport: applyAirport, applyBoardPage: applyBoardPage, applyStats: applyStats, mergeFlights: mergeFlights, apData: apData, telAt: telAt, noteTelem: noteTelem, pbTraceOf: function () { return pbTrace; }, logoOf: logoOf, archDetail: archDetail, tsOf: tsOf, noteAirportJson: noteAirportJson, rwyOf: rwyOf, rwyPanel: rwyPanel, panelTick: panelTick, panelData: panelData, promoSlots: promoSlots, acceptAirportPanel: acceptAirportPanel, unlockRunways: unlockRunways, mvRows: mvRows, mvKept: mvKept, dayOf: dayOf, pbPanelTick: pbPanelTick, logoFix: logoFix, liveEntries: liveEntries, pbPos: pbPos, unlockFeed: unlockFeed, derivedVs: derivedVs, altHist: altHist, acceptAir: acceptAir, airCache: airCache, flushAir: flushAir, airWant: function () { return airWant; }, lastPos: lastPos, resolved: resolved, stats: stats, pbFind: pbFind, inBar: inBar, pbBlk: pbBlk, cardInfo: cardInfo, boardRowsSeen: boardRowsSeen, archById: archById, placeBoard: placeBoard, stopBoardHold: stopBoardHold, needBoardArch: needBoardArch, mx: mx, mxPatchCore: mxPatchCore, mxAuth: mxAuth, mxNatList: mxNatList, mxTrackOk: mxTrackOk, stripRestriction: stripRestriction, mxBmMerge: mxBmMerge, mxBmItem: mxBmItem, mxMonTile: mxMonTile, mxMonOr: mxMonOr, mxPinVer: mxPinVer, mxAirportHistory: mxAirportHistory, mxHistItems: mxHistItems, mxTrackFile: mxTrackFile, mxDataTick: mxDataTick, mxPbProps: mxPbProps, mxPbShow: mxPbShow, mxPbStandIn: mxPbStandIn, mxPbReadAt: mxPbReadAt, mxPbStand: mxPbStand, mxBoardRwy: mxBoardRwy, reqIdOf: reqIdOf, mxPbOpen: mxPbOpen, mxPbTake: mxPbTake, setNav: function (f) { mxNav = f; }, mxPbAway: mxPbAway, mxLegacyPbJson: mxLegacyPbJson, mxLegacyPb: mxLegacyPb, mxPbFlags: mxPbFlags, mxPbSynId: mxPbSynId, mxPbParam: mxPbParam, setPbWanted: function (v) { mxPbWanted = v; }, mxPlans: function () { return mxPlans; }, mxLiveRunways: mxLiveRunways, mxRwy: mxRwy, mxSetApply: mxSetApply, mxSetNote: mxSetNote, mxSetKept: mxSetKept, mxLastClicked: mxLastClicked, mxLcList: mxLcList, onLcClick: onLcClick, mxLcFill: mxLcFill, cardRwy: cardRwy, naEndsFill: naEndsFill, onEndsGot: onEndsGot, naEnds: naEnds, boardWant: boardWant, mxLegacyImages: mxLegacyImages, rwyInUse: rwyInUse, windOfText: windOfText, mxRwyAirport: mxRwyAirport, mxRwyByHex: mxRwyByHex, mxRowHex: mxRowHex, mxDataEnds: mxDataEnds, rwyUsePanel: rwyUsePanel, apWxPanel: apWxPanel, apWxData: apWxData, apWxOf: apWxOf, mxApWxAdd: mxApWxAdd, vsNoLock: vsNoLock, statsUsage: statsUsage, statsMoves: statsMoves, apDataOf: apDataOf, acceptOa: acceptOa, oaAirportJson: oaAirportJson, oaMap: oaMap, oaRefs: fr24Refs, setOaBase: function (b) { oaBase = b; oaShown = 'x'; }, oaStoreRow: oaStoreRow, setViewBox: function (b) { viewBox = b; }, oaView: oaView, sunTimes: sunTimes, tzText: tzText, panelCodeFields: panelCodeFields, oaLinkPressed: oaLinkPressed, oaRefHref: oaRefHref, acceptOaOne: acceptOaOne, oaLost: function () { return oaLost; }, acceptOaFrom: acceptOaFrom, oaCodeLine: oaCodeLine, noteFr24Codes: noteFr24Codes, oaDupe: oaDupe, dirTick: dirTick, acceptOaDir: acceptOaDir, searchMerge: searchMerge, apSearchMerge: apSearchMerge, oaMatchRows: oaMatchRows, oaOneGet: oaOneGet, oaFillTables: oaFillTables, refOf: refOf, fieldShortName: fieldShortName, closestMerge: closestMerge, heliText: heliText, oaFast: function () { return oaFast; }, setOaNav: function (f) { oaNav = f; }, oaWantNow: function () { return oaWant; }, oaApi: oaApi, oaPageReq: oaPageReq, oaPageOf: oaPageOf, acMerge: acMerge, acStrip: acStrip, acMergeAdd: acMergeAdd, acSig: acSig, acDirFastPage: acDirFastPage, dirFastPage: dirFastPage, dirApply: dirApply, dirKeyOf: dirKeyOf, veilOn: veilOn, veilOff: veilOff, mxBmOaWx: mxBmOaWx, apWxFr24: apWxFr24, bmCodesTick: bmCodesTick, oaIataMode: oaIataMode, acPageReq: acPageReq, acPageOf: acPageOf, acPaginator: acPaginator, acTick: acTick, acceptAcDir: acceptAcDir, acceptAcPage: acceptAcPage, acAskPage: acAskPage, acLinkPressed: acLinkPressed, acceptAcFrom: acceptAcFrom, setAcNav: function (f) { acNav = f; }, acAddGet: acAddGet, acRefGet: acRefGet, statsUnlock: statsUnlock, onApWxGot: onApWxGot, mxStat: function () { return mx; }, mxTracksPac: mxTracksPac, mxPacParse: mxPacParse, mxPacots: mxPacots, acLegDir: acLegDir, acLegPage: acLegPage, acLegTick: acLegTick, acMaker: acMaker, acMakers: acMakers, patchListFor: patchList, listRowsFor: listRowsFor, listApCompact: listApCompact, listUnknown: listUnknown, setPac: function (o) { mxPac = { at: Date.now(), o: o }; }, rwyUseData: rwyUseData, rwyUseWant: rwyUseWant, cardRwyFill: cardRwyFill, rwyUseKept: rwyUseKept, mxLcTick: mxLcTick, mxBmMax: mxBmMax, mxNatParse: mxNatParse, mxAirsigList: mxAirsigList, mxStations: mxStations, mxLightning: mxLightning, mxLx: mxLx, mxFetch: mxFetch, mxWxText: mxWxText, mxWxKind: mxWxKind, mxCsv: mxCsv, patchLiveFeedRequest: patchLiveFeedRequest, mxCats: mxCats, mxOp: mxOp, mxLevels: mxLevels, mxNearest: mxNearest, MX_ICE: MX_ICE, MX_TURB: MX_TURB, mxWafsUrl: mxWafsUrl, routes: routes, setCurFollow: function (id) { curFollowId = id; } }); } catch (e) { /* ignore */ }
     post('ready', { oaWant: oaWant, stats: stats, feedReady: false, v: BRIDGE_V });
   }
 

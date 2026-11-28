@@ -39,7 +39,17 @@
 #cnt-data-map .tl-cl-attr{position:absolute;right:0;bottom:0;z-index:3;background:rgba(245,245,245,.7);color:#444;font:10px Roboto,Arial,sans-serif;line-height:14px;padding:0 6px;white-space:nowrap}
 #fr24_ViewsToolbar #fr24_SettingsDropdown{display:none}#fr24_ViewsToolbar #fr24_SettingsMenu.open #fr24_SettingsDropdown{display:block}
 #fr24_mapType .dropdown-menu{display:none}#fr24_mapType.open .dropdown-menu{display:block}
-#cnt-chart svg{display:block;width:100%;height:100%}
+#cnt-chart .tl-cl-graph{background:#393939;padding:8px;height:192px;box-sizing:border-box;font-family:"Open Sans",sans-serif;margin-top:10px}
+#cnt-chart .tl-cl-legend{position:relative;display:flex;align-items:center;justify-content:center;font-size:12px;line-height:16px;font-weight:600;text-transform:uppercase;color:#fff}
+#cnt-chart .tl-cl-legend>div{display:flex;justify-content:space-around;width:100%}
+#cnt-chart .tl-cl-sq{position:relative;width:33.333%;padding-left:14px;box-sizing:border-box}#cnt-chart .tl-cl-sq:first-child{margin-left:24px}
+#cnt-chart .tl-cl-sq:before{content:"";position:absolute;left:0;top:3px;width:10px;height:10px}
+#cnt-chart .tl-cl-sq.alt:before{background:#64bef1}#cnt-chart .tl-cl-sq.gs:before{background:#f8c023}
+#cnt-chart .tl-cl-hc{position:relative;overflow:hidden;height:160px;user-select:none;font-family:"Open Sans",sans-serif;font-size:10px}
+#cnt-chart .tl-cl-hc svg{display:block}
+#cnt-chart .tl-cl-gtip{position:absolute;pointer-events:none;background:#fff;border-radius:3px;padding:8px;font-size:14px;line-height:1.25;color:#333;white-space:nowrap;display:none;z-index:2}
+#cnt-chart .tl-cl-gtip .h{display:inline-block;margin-bottom:6px;font-size:14px;color:#393939}
+#cnt-chart .tl-cl-gtip .k{font-size:14px;text-transform:uppercase}#cnt-chart .tl-cl-gtip .v{font-size:16px}
 #tl-cl-sprite{position:absolute;width:0;height:0;overflow:hidden}`;
   // (the icons the old pages drew from their own picture set - not served any more: drawn here, plain shapes of the same
   // size in the same places; FR24's own logo taken from its header on this page)
@@ -117,8 +127,9 @@
   function clPhotosHtml(photos, reg, model, alName) {
     const alt = `A picture of ${String(reg || '').replace(/-/g, '')} - ${String(model || '').replace(/-/g, '')}${alName ? ' - ' + alName : ''}`;
     // (1.4.3: in the app, a third - FR24's own pages for a phone show three, one after another: the phone layout's
-    // (06-phone) pictures; the old page's own two side by side, the third not shown there)
-    return (photos || []).slice(0, clInApp() ? 3 : 2).map((p, i) => `<div class="col-xs-6 n-p cnt-picture${i > 1 ? ' tl-pic3" style="display:none' : ''}"><span class="label">© ${esc(p.copyright || '')} | Jetphotos</span><a href="${esc(p.link || p.url || '#')}" target="_blank"><img alt="${esc(alt)}" class="img-responsive" src="${esc(p.url || '')}" title="Open this aircraft picture in new window"></a></div>`).join('');
+    // (06-phone) pictures; the old page's own two side by side, the third not shown there. 1.4.4: on a phone's browser
+    // too - the phone layout is drawn there as well)
+    return (photos || []).slice(0, 3).map((p, i) => `<div class="col-xs-6 n-p cnt-picture${i > 1 ? ' tl-pic3" style="display:none' : ''}"><span class="label">© ${esc(p.copyright || '')} | Jetphotos</span><a href="${esc(p.link || p.url || '#')}" target="_blank"><img alt="${esc(alt)}" class="img-responsive" src="${esc(p.url || '')}" title="Open this aircraft picture in new window"></a></div>`).join('');
   }
   // (the old playback panel - its ids, labels and rows as FR24's: this script's figures go where they went; the
   // padlocked ones as the free pages had them, filled at once from public ADS-B - fillPlaybackData)
@@ -329,13 +340,27 @@
     if (d.accessToken == null) over(kept('settings'));
     over(kept('tl.mx.settings'));
     const map = s.map || {}, misc = s.misc || {}, u = s.units || {}, b = Number(map.brightness);
+    // (1.4.4: the opacity this script's sliders give FR24's ATC boundaries and charts - page.js mxOpCss)
+    const ops = kept('tl.mx.opacity') || {}, op = k => { const v = Number(ops[k]); return Number.isFinite(v) && v >= 5 && v <= 100 ? Math.round(v) : 100; };
     return {
       style: CL_LAYERS[map.style] ? map.style : 'hybrid', brightness: Number.isFinite(b) ? Math.max(0, Math.min(100, b)) : 100,
       night: map.dayNightLine === true, tip: misc.showTrailTooltip !== false,
-      alt: u.altitude === 'm' ? 'm' : 'ft', spd: CL_SPEEDS.includes(u.aircraftSpeed) ? u.aircraftSpeed : 'kt'
+      alt: u.altitude === 'm' ? 'm' : 'ft', spd: CL_SPEEDS.includes(u.aircraftSpeed) ? u.aircraftSpeed : 'kt',
+      // (1.4.4) the main map's ATC boundaries, aeronautical charts and oceanic tracks
+      atc: ['red', 'green', 'blue'].includes(map.atc) ? map.atc : 'none', navdata: ['high_altitude', 'low_altitude', 'navaid'].includes(map.navdata) ? map.navdata : 'none',
+      oceanic: map.oceanicTracks === true, atcOp: op('atc'), chartsOp: op('charts')
     };
   }
   function clMapType() { return pl.type && CL_LAYERS[pl.type] ? pl.type : clMainSet().style; }
+  // (the main map's ATC boundaries and charts as tile layers of FR24's own server: [{ u, op }])
+  function clFr24Overlays() {
+    const ms = clMainSet(), out = [], tile = (window.devicePixelRatio || 1) > 1 ? 'tile@2x.png' : 'tile.png';
+    const nav = { high_altitude: 'navdata_ha', low_altitude: 'navdata_la', navaid: 'navaid' }[ms.navdata];
+    const atc = ms.atc === 'none' ? '' : ms.atc === 'green' ? 'atc_boundaries_green' : ms.atc === 'blue' ? 'atc_boundaries_blue' : 'atc_boundaries';
+    if (nav) out.push({ u: `https://tiles.flightradar24.com/${nav}/{z}/{x}/{y}/${tile}`, op: ms.chartsOp / 100 });
+    if (atc) out.push({ u: `https://tiles.flightradar24.com/${atc}/{z}/{x}/{y}/${tile}`, op: ms.atcOp / 100 });
+    return out;
+  }
   const clWX = (lon, z) => (lon + 180) / 360 * 256 * Math.pow(2, z);
   const clWY = (lat, z) => { const s = Math.sin(Math.max(-85, Math.min(85, lat)) * Math.PI / 180); return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * 256 * Math.pow(2, z); };
   const clLon = (x, z) => x / (256 * Math.pow(2, z)) * 360 - 180;
@@ -346,14 +371,16 @@
     m.size = () => ({ w: el.clientWidth || 800, h: el.clientHeight || 500 });
     m.px = (lat, lon) => { const { w, h } = m.size(); return { x: clWX(lon, m.z) - clWX(m.lon, m.z) + w / 2, y: clWY(lat, m.z) - clWY(m.lat, m.z) + h / 2 }; };
     m.render = () => {
-      const { w, h } = m.size(), cx = clWX(m.lon, m.z), cy = clWY(m.lat, m.z), n = Math.pow(2, m.z), x0 = cx - w / 2, y0 = cy - h / 2, want = new Set(), layers = CL_LAYERS[m.type] || CL_LAYERS.hybrid;
+      const { w, h } = m.size(), cx = clWX(m.lon, m.z), cy = clWY(m.lat, m.z), n = Math.pow(2, m.z), x0 = cx - w / 2, y0 = cy - h / 2, want = new Set();
+      // (1.4.4: FR24's ATC boundaries and charts over them, as the main map has them - their own pictures, faded as there)
+      const layers = (CL_LAYERS[m.type] || CL_LAYERS.hybrid).map(u => ({ u, op: 1 })).concat(clFr24Overlays());
       for (let ty = Math.floor(y0 / 256); ty <= Math.floor((y0 + h) / 256); ty++) {
         if (ty < 0 || ty >= n) continue;
         for (let tx = Math.floor(x0 / 256); tx <= Math.floor((x0 + w) / 256); tx++) {
           const wx = ((tx % n) + n) % n;
-          layers.forEach((u, li) => {
-            const k = `${m.type}/${m.z}/${tx}/${ty}/${li}`; want.add(k);
-            let img = have.get(k); if (!img) { img = document.createElement('img'); img.alt = ''; img.draggable = false; img.src = u.replace('{z}', m.z).replace('{x}', wx).replace('{y}', ty); img.style.zIndex = String(li); tiles.appendChild(img); have.set(k, img); }
+          layers.forEach((L, li) => {
+            const k = `${m.z}/${tx}/${ty}/${li}/${L.u}`; want.add(k);
+            let img = have.get(k); if (!img) { img = document.createElement('img'); img.alt = ''; img.draggable = false; img.src = L.u.replace('{z}', m.z).replace('{x}', wx).replace('{y}', ty); img.style.zIndex = String(li); if (L.op < 1) img.style.opacity = String(L.op); tiles.appendChild(img); have.set(k, img); }
             img.style.left = Math.round(tx * 256 - x0) + 'px'; img.style.top = Math.round(ty * 256 - y0) + 'px';
           });
         }
@@ -385,7 +412,9 @@
     el.addEventListener('pointerdown', ev => { if (ev.button) return; drag = { x: ev.clientX, y: ev.clientY, cx: clWX(m.lon, m.z), cy: clWY(m.lat, m.z) }; try { el.setPointerCapture(ev.pointerId); } catch (e) { /* none */ } el.classList.add('tl-cl-drag'); });
     el.addEventListener('pointermove', ev => { if (!drag) return; if (Math.abs(ev.clientX - drag.x) + Math.abs(ev.clientY - drag.y) > 3 && pl.follow) clFollow(false); m.lon = clLon(drag.cx - (ev.clientX - drag.x), m.z); m.lat = clLat(drag.cy - (ev.clientY - drag.y), m.z); m.render(); });
     const up = () => { drag = null; el.classList.remove('tl-cl-drag'); };
-    el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+    el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up); el.addEventListener('lostpointercapture', up);
+    // (1.4.4: never a drag of the map's pictures or of text selected: the browser's "no drop" pointer)
+    el.addEventListener('dragstart', ev => ev.preventDefault());
     el.addEventListener('wheel', ev => { ev.preventDefault(); const r = el.getBoundingClientRect(); m.zoom(ev.deltaY < 0 ? 1 : -1, ev.clientX - r.left, ev.clientY - r.top); }, { passive: false });
     el.addEventListener('dblclick', ev => { const r = el.getBoundingClientRect(); m.zoom(1, ev.clientX - r.left, ev.clientY - r.top); });
     window.addEventListener('resize', () => { if (el.style.display !== 'none') m.render(); clLayout(); });
@@ -481,12 +510,25 @@
     const sl = wrap.querySelector('#cnt-fight-progress-slider');
     const seek = ev => { const r = sl.getBoundingClientRect(), span = Math.max(1, r.width - 50); const f = Math.max(0, Math.min(1, (ev.clientX - r.left - 25) / span)); clSeek(pl.t0 + f * (pl.t1 - pl.t0)); };
     let sd = false;
-    sl.addEventListener('pointerdown', ev => { if (!pl.pts.length) return; sd = true; try { sl.setPointerCapture(ev.pointerId); } catch (e) { /* none */ } seek(ev); });
-    sl.addEventListener('pointermove', ev => { if (sd) seek(ev); });
-    sl.addEventListener('pointerup', () => { sd = false; }); sl.addEventListener('pointercancel', () => { sd = false; });
+    // (1.4.4: the plane dragged along never taken for a drag of the page's own - text selected on the page, the plane's
+    // picture: the browser's "no drop" pointer, the drag over. Nothing in the slider is selected or dragged as content;
+    // the pointer kept by the slider until it is let go)
+    sl.style.userSelect = 'none'; sl.style.webkitUserSelect = 'none'; sl.style.touchAction = 'none';
+    sl.querySelectorAll('*').forEach(e => { e.setAttribute('draggable', 'false'); e.style.webkitUserDrag = 'none'; });
+    for (const ev of ['dragstart', 'selectstart']) sl.addEventListener(ev, e => e.preventDefault());
+    sl.addEventListener('mousedown', ev => { if (!ev.button) ev.preventDefault(); });
+    sl.addEventListener('pointerdown', ev => {
+      if (!pl.pts.length || ev.button) return;
+      ev.preventDefault(); try { const sel = window.getSelection && window.getSelection(); if (sel && sel.removeAllRanges) sel.removeAllRanges(); } catch (e) { /* none */ }
+      sd = true; try { sl.setPointerCapture(ev.pointerId); } catch (e) { /* none */ } seek(ev);
+    });
+    sl.addEventListener('pointermove', ev => { if (sd) { ev.preventDefault(); seek(ev); } });
+    for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) sl.addEventListener(ev, () => { sd = false; });
     wrap.querySelector('#btn-toggle-follow').addEventListener('click', () => clFollow(!pl.follow));
     wrap.querySelector('#btn-toggle-route').addEventListener('click', ev => { pl.route = !pl.route; ev.currentTarget.classList.toggle('active', pl.route); if (pl.gm) clGm('route', { on: pl.route }); else if (pl.map) pl.map.render(); });
     wrap.querySelector('#btn-toggle-chart').addEventListener('click', ev => { pl.chart = !pl.chart; ev.currentTarget.classList.toggle('active', pl.chart); const c = wrap.querySelector('#cnt-chart'); c.classList.toggle('hidden', !pl.chart); if (pl.chart) clChart(); });
+    // (1.4.4: the chart as wide as its panel, drawn again when the window is)
+    let chartT = 0; window.addEventListener('resize', () => { if (!pl.chart) return; clearTimeout(chartT); chartT = setTimeout(() => { if (pl.chart) clChart(); }, 150); });
   }
   function clFollow(on) {
     pl.follow = !!on; const b = document.getElementById('btn-toggle-follow'); if (b) b.classList.toggle('active', pl.follow);
@@ -500,20 +542,16 @@
   // FR24 has none to give; a flight of a log rebuilt here: its public ADS-B track - pbFlight)
   async function clTrack(id, ts) {
     if (PB_SYN.test(id) || !/^[0-9a-f]{1,12}$/.test(id)) { const f = await pbFlight({ id, dep: ts }); return f && f.ok ? { pts: f.pts, cs: f.cs || '', fn: f.flightNumber || '', o: f.origin, d: f.destination, fr24: false, hex: clean(f.hex || '').toLowerCase(), type: clean(f.type || '') } : null; }
-    try {
-      const j = await fr24PbJson(id, ts || nowS(), { priority: true, timeout: 20000 });
-      try { fr24TrackSend(id, fr24PbParse(j)); } catch (e) { /* not sent */ }
-      const fl = j && j.result && j.result.response && j.result.response.data && j.result.response.data.flight, tr = fl && fl.track;
-      if (Array.isArray(tr) && tr.length > 1) {
-        const pts = tr.filter(p => p && fin(p.latitude) && fin(p.longitude) && fin(p.timestamp)).map(p => ({ t: p.timestamp, lat: p.latitude, lon: p.longitude, alt: p.altitude && fin(p.altitude.feet) ? p.altitude.feet : null, gs: p.speed && fin(p.speed.kts) ? p.speed.kts : null, trk: fin(p.heading) ? p.heading : null, vr: p.verticalSpeed && fin(p.verticalSpeed.fpm) ? p.verticalSpeed.fpm : null })).sort((a, b) => a.t - b.t);
-        const idn = fl.identification || {}, ap = fl.airport || {}, apOf = x => x && x.code ? { code: x.code.iata || x.code.icao || '', name: x.name || '', city: (x.position && x.position.region && x.position.region.city) || x.name || '', lat: x.position && x.position.latitude, lon: x.position && x.position.longitude } : null;
-        const im = fl.aircraftImages || {}, ph = (im.large || im.medium || im.thumbnails || [])[0] || null, idf = (fl.aircraft && fl.aircraft.identification) || {};
-        noteCsFn(idn.callsign, idn.number && idn.number.default, pts.length ? pts[0].t : 0);
-        return { pts, cs: clean(idn.callsign || ''), fn: clean((idn.number && idn.number.default) || ''), o: apOf(ap.origin), d: apOf(ap.destination), fr24: true, median: fl.median || null, photo: ph, msn: clean(idf.serialNo || ''), model: clean((fl.aircraft && fl.aircraft.model && fl.aircraft.model.text) || ''), type: clean((fl.aircraft && fl.aircraft.model && fl.aircraft.model.code) || ''), hex: clean(idf.modes || '').toLowerCase() };
-      }
-    } catch (e) { /* FR24's not had: the monitor's */ }
-    const r = await pbRaw(id, ts).catch(() => ({ pts: [], m: {} }));
-    return r.pts.length > 1 ? { pts: r.pts, cs: clean(r.m.cs || ''), fn: clean(r.m.fn || ''), o: null, d: null, fr24: true, hex: clean(r.m.hex || '').toLowerCase() } : null;
+    // (1.4.4: FR24's track from wherever it is - the monitor, FR24's live trail, FR24's playback - asked at once
+    // (06-pbpage pbFr24Track); FR24's own figures of the flight - its airports, average time, picture - from its playback)
+    const tk = await pbFr24Track(id, ts, { meta: true, anyAge: true }).catch(() => ({ pts: [], m: {} }));
+    if (!tk || !tk.pts || tk.pts.length < 2) return null;
+    const m = tk.m || {}, fl = tk.fl || null, pts = tk.pts;
+    if (!fl) return { pts, cs: clean(m.cs || ''), fn: clean(m.fn || ''), o: null, d: null, fr24: true, hex: clean(m.hex || '').toLowerCase(), type: clean(m.type || '') };
+    const idn = fl.identification || {}, ap = fl.airport || {}, apOf = x => x && x.code ? { code: x.code.iata || x.code.icao || '', name: x.name || '', city: (x.position && x.position.region && x.position.region.city) || x.name || '', lat: x.position && x.position.latitude, lon: x.position && x.position.longitude } : null;
+    const im = fl.aircraftImages || {}, ph = (im.large || im.medium || im.thumbnails || [])[0] || null, idf = (fl.aircraft && fl.aircraft.identification) || {};
+    noteCsFn(idn.callsign, idn.number && idn.number.default, pts[0].t);
+    return { pts, cs: clean(idn.callsign || m.cs || ''), fn: clean((idn.number && idn.number.default) || m.fn || ''), o: apOf(ap.origin), d: apOf(ap.destination), fr24: true, median: fl.median || null, photo: ph, msn: clean(idf.serialNo || ''), model: clean((fl.aircraft && fl.aircraft.model && fl.aircraft.model.text) || ''), type: clean((fl.aircraft && fl.aircraft.model && fl.aircraft.model.code) || m.type || ''), hex: clean(idf.modes || m.hex || '').toLowerCase() };
   }
   // (the airport a row names - its desk cell's words and link; the panel shows "Liverpool <small>(LPL)</small>")
   function clRowAp(td) {
@@ -706,21 +744,95 @@
     try { history.replaceState(history.state, '', location.pathname + location.search); } catch (e) { /* none */ }
   }
   // (the old panel's chart: the flight's height and ground speed over its time, the moment played marked)
+  // ---- (1.4.4) the flight's chart, as FR24's live page draws its "Speed & Altitude graph" (Highcharts there): a dark
+  // panel, its two keys above; ground speed (#ddba2f) and barometric altitude (#81b5f0) as smooth lines of 2 px, each on
+  // its own scale from nought (three lines across, at nought, half and the top); a line down at each time marked below
+  // (every ten minutes, or what fits), "UTC" under them; the moment under the pointer told in FR24's white box - its day
+  // and time, then each figure in its colour - with the points marked on the lines (a circle, a diamond). Off the
+  // pointer, the points mark the moment played. Its figures in the main map's units
+  const CL_GS = '#ddba2f', CL_ALT = '#81b5f0';
+  // (each scale as Highcharts makes it: a step of 1, 2, 2.5, 5 or 10 times a power of ten - the nearest to the figures'
+  // top (and 5 % over it) for a step every 72 px - from nought, a line across at each step. FR24's own: a flight up to
+  // 15,025 ft tops at 20,000, its highest point three quarters up)
+  const clHcStep = v => { const mag = Math.pow(10, Math.floor(Math.log10(v))), n = v / mag, M = [1, 2, 2.5, 5, 10]; for (let i = 0; i < M.length; i++) if (n <= (M[i] + (M[i + 1] || M[i])) / 2) return M[i] * mag; return 10 * mag; };
+  // ({ iv: its step, n: the steps up to the top }; the two scales then given the same number of lines - Highcharts'
+  // alignTicks: the one with fewer steps another step up)
+  function clHcAxis(max, len) {
+    if (!(max > 0)) return { iv: 1, n: 1 };
+    let iv = clHcStep(max * 1.05 * 72 / len);
+    while (Math.ceil(max / iv - 1e-9) > 2) iv *= 2;
+    return { iv, n: Math.max(1, Math.ceil(max / iv - 1e-9)) };
+  }
+  // (the times marked: every 1, 2, 5, 10, 15 or 30 minutes, 1, 2, 3, 4, 6, 8 or 12 hours or a day - the first 60 px
+  // apart at least: FR24's 10 minutes on its 307 px for a flight of 48)
+  const CL_STEPS = [60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 14400, 21600, 28800, 43200, 86400];
+  // (Highcharts' spline: each point's two control points a third of the way to its neighbours, laid level through it -
+  // and never past the higher or lower of the point and its neighbour)
+  function clSpline(xy) {
+    if (!xy.length) return '';
+    let d = `M ${xy[0][0].toFixed(2)} ${xy[0][1].toFixed(2)}`, prevR = xy[0];
+    const sm = 1.5, den = sm + 1;
+    for (let i = 1; i < xy.length; i++) {
+      const [x, y] = xy[i], last = xy[i - 1], next = xy[i + 1];
+      let lx = x, ly = y, rx = x, ry = y;
+      if (next) {
+        lx = (sm * x + last[0]) / den; ly = (sm * y + last[1]) / den; rx = (sm * x + next[0]) / den; ry = (sm * y + next[1]) / den;
+        if (rx !== lx) { const c = ((ry - ly) * (rx - x)) / (rx - lx) + y - ry; ly += c; ry += c; }
+        if (ly > last[1] && ly > y) { ly = Math.max(last[1], y); ry = 2 * y - ly; } else if (ly < last[1] && ly < y) { ly = Math.min(last[1], y); ry = 2 * y - ly; }
+        if (ry > next[1] && ry > y) { ry = Math.max(next[1], y); ly = 2 * y - ry; } else if (ry < next[1] && ry < y) { ry = Math.min(next[1], y); ly = 2 * y - ry; }
+      }
+      d += ` C ${prevR[0].toFixed(2)} ${prevR[1].toFixed(2)} ${lx.toFixed(2)} ${ly.toFixed(2)} ${x.toFixed(2)} ${y.toFixed(2)}`;
+      prevR = [rx, ry];
+    }
+    return d;
+  }
+  const CL_DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   function clChart() {
-    const box = pl.wrap.querySelector('#cnt-chart'), P = pl.pts; if (!P.length) { box.innerHTML = ''; return; }
-    const W = Math.max(400, box.clientWidth - 40 || 1000), H = 325, L = 56, R = 56, T = 30, B = 34, t0 = pl.t0, span = Math.max(1, pl.t1 - pl.t0);
-    const maxA = Math.max(1000, ...P.map(p => p.alt || 0)) * 1.1, maxS = Math.max(100, ...P.map(p => p.gs || 0)) * 1.1;
-    const X = t => L + (t - t0) / span * (W - L - R), YA = v => T + (1 - v / maxA) * (H - T - B), YS = v => T + (1 - v / maxS) * (H - T - B);
-    const line = (k, Y) => P.filter(p => fin(p[k])).map((p, i) => `${i ? 'L' : 'M'}${X(p.t).toFixed(1)} ${Y(p[k]).toFixed(1)}`).join('');
-    let grid = '';
-    for (let i = 0; i <= 4; i++) { const y = T + i * (H - T - B) / 4; grid += `<line x1="${L}" y1="${y}" x2="${W - R}" y2="${y}" stroke="#444" stroke-width="1"/><text x="${L - 6}" y="${y + 4}" fill="#f7c121" font-size="11" text-anchor="end">${Math.round(maxA * (1 - i / 4) / 100) * 100}</text><text x="${W - R + 6}" y="${y + 4}" fill="#5ab4f0" font-size="11">${Math.round(maxS * (1 - i / 4))}</text>`; }
-    for (let i = 0; i <= 6; i++) { const t = t0 + span * i / 6, x = X(t); grid += `<text x="${x}" y="${H - B + 18}" fill="#bbb" font-size="11" text-anchor="middle">${new Date(t * 1000).toISOString().slice(11, 16)}</text>`; }
-    const area = line('alt', YA); const firstA = P.find(p => fin(p.alt)), lastA = [...P].reverse().find(p => fin(p.alt));
-    box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${grid}${firstA ? `<path d="${area}L${X(lastA.t).toFixed(1)} ${H - B}L${X(firstA.t).toFixed(1)} ${H - B}Z" fill="#f7c121" fill-opacity=".18"/>` : ''}<path d="${area}" fill="none" stroke="#f7c121" stroke-width="2"/><path d="${line('gs', YS)}" fill="none" stroke="#5ab4f0" stroke-width="2"/><text x="${L}" y="18" fill="#f7c121" font-size="12">Altitude (ft)</text><text x="${W - R}" y="18" fill="#5ab4f0" font-size="12" text-anchor="end">Ground speed (kts)</text><line class="tl-cl-mark" x1="0" y1="${T}" x2="0" y2="${H - B}" stroke="#fff" stroke-width="1" stroke-dasharray="3 3"/></svg>`;
-    box.dataset.w = String(W); clChartMark();
+    const box = pl.wrap.querySelector('#cnt-chart'), P = pl.pts; if (!P.length) { box.innerHTML = ''; pl.gc = null; return; }
+    const W = Math.max(300, (box.clientWidth || 1000) - 16), H = 160, PT = 10, PH = 96, t0 = pl.t0, span = Math.max(1, pl.t1 - pl.t0);
+    const gs = P.filter(p => fin(p.gs)), al = P.filter(p => fin(p.alt) || p.gnd);
+    const ag = clHcAxis(Math.max(0, ...gs.map(p => p.gs)), PH), aa = clHcAxis(Math.max(0, ...al.map(p => p.gnd ? 0 : p.alt)), PH), steps = Math.max(ag.n, aa.n);
+    const maxG = ag.iv * steps, maxA = aa.iv * steps;
+    const X = t => (t - t0) / span * W, YG = v => PH - v / maxG * PH, YA = v => PH - v / maxA * PH;
+    const step = CL_STEPS.find(s => s / span * W >= 60) || 86400, ticks = []; for (let t = Math.ceil(t0 / step) * step; t <= pl.t1; t += step) ticks.push(t);
+    const hm = t => new Date(t * 1000).toISOString().slice(11, 16);
+    let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`;
+    svg += '<g class="tl-g-xgrid">' + ticks.map(t => `<path fill="none" stroke="#6d6d6d" stroke-width="2" d="M ${Math.round(X(t))} ${PT} L ${Math.round(X(t))} ${PT + PH}"/>`).join('') + '</g>';
+    const ys = []; for (let k = 0; k <= steps; k++) ys.push(PT + PH - PH * k / steps);
+    svg += '<g class="tl-g-ygrid">' + ys.map(y => `<path fill="none" stroke="#6d6d6d" stroke-width="1" d="M 0 ${y + 0.5} L ${W} ${y + 0.5}"/>`).join('') + '</g>';
+    svg += '<g class="tl-g-xaxis">' + ticks.map(t => `<path fill="none" stroke="#333333" stroke-width="1" d="M ${Math.round(X(t)) - 0.5} ${PT + PH} L ${Math.round(X(t)) - 0.5} ${PT + PH + 10}"/>`).join('') + `<text x="${W / 2}" y="146" text-anchor="middle" style="font-size:10px;fill:rgb(164,161,161)">UTC</text><path fill="none" stroke="#333333" stroke-width="1" d="M 0 ${PT + PH + 0.5} L ${W} ${PT + PH + 0.5}"/></g>`;
+    svg += `<g transform="translate(0,${PT})"><path class="tl-g-gs" fill="none" stroke="${CL_GS}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" d="${clSpline(gs.map(p => [X(p.t), YG(p.gs)]))}"/>`;
+    svg += `<path class="tl-g-alt" fill="none" stroke="${CL_ALT}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" d="${clSpline(al.map(p => [X(p.t), YA(p.gnd ? 0 : p.alt)]))}"/>`;
+    svg += `<path class="tl-g-mgs" fill="${CL_GS}" stroke="#ffffff" stroke-width="1" d="" visibility="hidden"/><path class="tl-g-malt" fill="${CL_ALT}" stroke="#ffffff" stroke-width="1" d="" visibility="hidden"/></g>`;
+    svg += '<g class="tl-g-labels">' + ticks.map(t => `<text x="${X(t).toFixed(2)}" y="133" text-anchor="middle" style="font-size:12px;fill:rgb(209,208,208)">${hm(t)}</text>`).join('') + '</g></svg>';
+    box.innerHTML = `<article class="tl-cl-graph"><div class="tl-cl-legend"><div><div class="tl-cl-sq alt">Barometric altitude</div><div class="tl-cl-sq gs">Ground speed</div></div></div><div class="tl-cl-hc">${svg}<div class="tl-cl-gtip"></div></div></article>`;
+    pl.gc = { W, PT, X, YG, YA, gs, al, hover: false };
+    const hc = box.querySelector('.tl-cl-hc');
+    hc.addEventListener('mousemove', ev => { const r = hc.getBoundingClientRect(); clChartAt(t0 + Math.max(0, Math.min(1, (ev.clientX - r.left) / W)) * span, true); });
+    hc.addEventListener('mouseleave', () => { if (pl.gc) pl.gc.hover = false; clChartMark(); });
+    clChartMark();
+  }
+  // (the point of a list nearest t)
+  const clNear = (L, t) => { let lo = 0, hi = L.length - 1; if (hi < 0) return null; while (lo < hi) { const m = (lo + hi) >> 1; if (L[m].t < t) lo = m + 1; else hi = m; } return lo > 0 && Math.abs(L[lo - 1].t - t) <= Math.abs(L[lo].t - t) ? L[lo - 1] : L[lo]; };
+  function clChartAt(t, hover) {
+    const g = pl.gc, box = pl.wrap && pl.wrap.querySelector('#cnt-chart'); if (!g || !box) return;
+    g.hover = !!hover;
+    const a = clNear(g.al, t), s = clNear(g.gs, t), mg = box.querySelector('.tl-g-mgs'), ma = box.querySelector('.tl-g-malt'), tip = box.querySelector('.tl-cl-gtip');
+    if (s && mg) { const x = g.X(s.t), y = g.YG(s.gs); mg.setAttribute('d', `M ${x.toFixed(2)} ${(y + 6).toFixed(2)} A 6 6 0 1 1 ${(x + 0.001).toFixed(3)} ${(y + 6).toFixed(2)} Z`); mg.setAttribute('visibility', 'visible'); }
+    if (a && ma) { const x = g.X(a.t), y = g.YA(a.gnd ? 0 : a.alt); ma.setAttribute('d', `M ${x.toFixed(2)} ${(y - 6).toFixed(2)} L ${(x + 6).toFixed(2)} ${y.toFixed(2)} L ${x.toFixed(2)} ${(y + 6).toFixed(2)} L ${(x - 6).toFixed(2)} ${y.toFixed(2)} Z`); ma.setAttribute('visibility', 'visible'); }
+    if (!tip) return;
+    if (!hover) { tip.style.display = 'none'; return; }
+    const at = (s || a).t, dt = new Date(at * 1000), ms = clMainSet(), n = v => Math.round(v).toLocaleString('en-GB');
+    const spd = v => ms.spd === 'kmh' ? `${n(v * 1.852)} km/h` : ms.spd === 'mph' ? `${n(v * 1.15078)} mph` : `${n(v)} kt`, alt = v => ms.alt === 'm' ? `${n(v * 0.3048)} m` : `${n(v)} ft`;
+    const head = `${CL_DAYS[dt.getUTCDay()]}, ${MONTHS[dt.getUTCMonth()]} ${dt.getUTCDate()}, ${dt.toISOString().slice(11, 16)}`;
+    tip.innerHTML = `<span class="h">${esc(head)}</span><br>${s ? `<div><span class="k" style="color:rgb(221,186,47)">Ground speed: </span><span class="v">${esc(spd(s.gs))}</span></div>` : ''}${a ? `<div><span class="k" style="color:rgb(129,181,240)">Barometric altitude: </span><span class="v">${esc(alt(a.gnd ? 0 : a.alt))}</span></div>` : ''}`;
+    tip.style.display = 'block';
+    // (beside the point - to its left where it fits, as Highcharts places it - near the top)
+    const x = g.X(at), w = tip.offsetWidth || 220;
+    tip.style.left = Math.round(x - w - 14 >= 0 ? x - w - 14 : Math.min(g.W - w, x + 14)) + 'px'; tip.style.top = '18px';
   }
   function clChartMark() {
-    const box = pl.wrap && pl.wrap.querySelector('#cnt-chart'), mk = box && box.querySelector('.tl-cl-mark'); if (!mk) return;
-    const W = Number(box.dataset.w) || 1000, x = 56 + (pl.t - pl.t0) / Math.max(1, pl.t1 - pl.t0) * (W - 112);
-    mk.setAttribute('x1', x.toFixed(1)); mk.setAttribute('x2', x.toFixed(1));
+    const g = pl.gc; if (!g || g.hover || !pl.pts.length) return;
+    clChartAt(pl.t, false);
   }
+
