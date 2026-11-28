@@ -21130,12 +21130,12 @@ div:has(>[data-testid="floating-button-wrapper__upgrade"]:only-child){display:no
     } catch (e) { return { pts: [], m: {} }; }
   }
   // (1.4.4) A flight's FR24 track, as soon as it can be had. The monitor's (FR24's trail kept as the flight came down, its
-  // playback, browsers' copies, the scans' points), this browser's copy of FR24's live trail (a flight of the last day:
-  // FR24's follow stream, every point its map draws - asked through the page) and FR24's playback (its week) asked at once:
-  // 1.4.3 asked the monitor (up to 20 s), then FR24 (up to 15 s), one after the other. The monitor's whole track is played
-  // as soon as it is in, with what else is in by then; else everything that comes in its time. Each second once: FR24's
-  // playback's point first, a figure it lacks from the others'. FR24's playback goes to the monitor to keep where the
-  // monitor had only the scans' points of it (or none); the live trail goes as it comes (03-data fr24LiveSend).
+  // playback, browsers' copies, the scans' points) - in milliseconds now (fr24raw's packed indexes) - played as it is when
+  // it has the whole track; else this browser's copy of FR24's live trail (a flight of the last day: FR24's follow stream,
+  // every point its map draws - asked through the page) and FR24's playback (its week) asked together, not one after the
+  // other (1.4.3: the monitor up to 20 s, then FR24 up to 15 s). Each second once: FR24's playback's point first, a figure
+  // it lacks from the others'. FR24's playback goes to the monitor to keep where the monitor had only the scans' points of
+  // it (or none); the live trail goes as it comes (03-data fr24LiveSend).
   const PB_WEEK = 7.5 * 86400;
   function pbFr24Merge(lists) {
     const by = new Map(), has = v => v !== null && v !== undefined && v !== '';
@@ -21155,15 +21155,28 @@ div:has(>[data-testid="floating-button-wrapper__upgrade"]:only-child){display:no
   async function pbFr24Track(fid, t, o) {
     o = o || {}; fid = String(fid || '').toLowerCase();
     if (!/^[0-9a-f]{1,12}$/.test(fid)) return { pts: [], m: {} };
-    const tt = t > 1e9 ? t : 0, age = tt ? nowS() - tt : 0;
+    const tt = t > 1e9 ? t : 0;
     const monP = pbRaw(fid, tt);
-    const liveP = !tt || age < 86400 ? fr24LiveTrail(fid, o.liveMs || 6000).catch(() => null) : Promise.resolve(null);
-    // (o.anyAge: asked whatever its age - the old pages' player always asked FR24, which plays a paid account more than a week)
-    const pbP = !tt || age < PB_WEEK || o.anyAge ? fr24PbJson(fid, tt || nowS(), { priority: true, timeout: o.pbMs || 12000 }).then(j => fr24PbParse(j)).catch(() => null) : Promise.resolve(null);
-    Promise.all([monP, pbP]).then(([r, tr]) => { if (tr && tr.pts.length >= 2 && (r.sp || r.pts.length < 2)) fr24TrackSend(fid, tr); }).catch(() => {});
+    // (FR24's live trail of a flight of the last day; its playback within its week (o.anyAge: whatever its age - the old
+    // pages' player always asked FR24, which plays a paid account more than a week). The flight's time not given (FR24's
+    // own player of it): taken from the monitor's answer first - nothing asked of FR24 for a flight of no known time,
+    // as in 1.4.3; the old pages' player asks FR24 of now then, as it did)
+    let liveP = null, pbP = null;
+    const ask = t0 => {
+      const age = t0 > 0 ? nowS() - t0 : Infinity;
+      liveP = age < 86400 ? fr24LiveTrail(fid, o.liveMs || 6000).catch(() => null) : Promise.resolve(null);
+      pbP = t0 > 0 && (age < PB_WEEK || o.anyAge) ? fr24PbJson(fid, t0, { priority: true, timeout: o.pbMs || 12000 }).then(j => fr24PbParse(j)).catch(() => null) : Promise.resolve(null);
+      Promise.all([monP, pbP]).then(([r, tr]) => { if (tr && tr.pts.length >= 2 && (r.sp || r.pts.length < 2)) fr24TrackSend(fid, tr); }).catch(() => {});
+    };
+    // (FR24 asked only where the monitor has not the whole track - it answers in milliseconds now - as in 1.4.3, never
+    // twice for a flight kept whole (FR24's own player of it has asked FR24 already); the old pages' player, which wants
+    // FR24's own figures of the flight as well, asks at once, as it did)
+    if (tt && o.meta) ask(tt);
     const r = await monP;
-    const grace = (p, ms) => Promise.race([p, sleep(ms).then(() => null)]);
     const whole = r.pts.length >= 2 && !r.sp;
+    if (!o.meta && whole) return r;
+    if (!liveP) ask(tt || (r.pts.length ? r.pts[0].t : o.anyAge ? nowS() : 0));
+    const grace = (p, ms) => Promise.race([p, sleep(ms).then(() => null)]);
     // (the old page's panel wants FR24's own figures of the flight - its average time, its picture: a little longer for them)
     const [lv, tr] = whole ? await Promise.all([grace(liveP, 300), grace(pbP, o.meta ? 2500 : 300)]) : await Promise.all([liveP, pbP]);
     const lvOk = lv && lv.pts && lv.pts.length >= 2, trOk = tr && tr.pts && tr.pts.length >= 2;
@@ -21171,6 +21184,7 @@ div:has(>[data-testid="floating-button-wrapper__upgrade"]:only-child){display:no
     const m = Object.assign({}, lvOk ? lv.m : {}, r.m || {}, trOk ? pbFr24Meta(tr) : {});
     return { pts: pbFr24Merge([trOk ? tr.pts : null, r.pts, lvOk ? lv.pts : null]), m, sp: false, whole: true, fl: trOk ? tr.fl || null : null };
   }
+
   // (the public ADS-B record of the days from t0 to t1, as the engine's points: adsb.lol's - and airplanes.live's for a
   // day gone, filling adsb.lol's holes)
   async function pbAdsb(hex, t0, t1) {

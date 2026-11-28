@@ -164,10 +164,12 @@ const until = async (f, ms) => { for (let i = 0; i < ms / 50; i++) { const v = f
     await sleep(200);
     const tracks = w.__asked.filter(q => q.u.startsWith(MON + '/fr24track')).map(q => JSON.parse(q.body));
     check('... FR24\'s playback sent to the monitor to keep (it had only the scans\' points)', tracks.length === 1 && tracks[0].fid === fid && tracks[0].p.length === 121);
-    monWhole = true; pbMs = 6000;
+    monWhole = true; pbMs = 6000; pbAsked = 0;
     const tA = Date.now(), b = await X.pbFr24Track(fid, t0), took = Date.now() - tA;
-    check('the monitor with the whole track: played as soon as it is in - FR24\'s playback (6 s here) not waited for', b.pts.length === 200 && took < 2000 && !b.fl, { took, n: b.pts.length });
-    pbMs = 10; pbAsked = 0;
+    check('the monitor with the whole track: played as soon as it is in - FR24 not asked (its own player has it; nothing asked twice)', b.pts.length === 200 && took < 2000 && !b.fl && pbAsked === 0, { took, n: b.pts.length, pbAsked });
+    const c = await X.pbFr24Track(fid, t0, { meta: true, pbMs: 8000 });
+    check('... the old pages\' player: FR24 asked at once for its own figures of the flight (its picture, average time), waited for a moment at most', pbAsked === 1 && c.pts.length === 200 && !c.fl, { pbAsked });
+    monWhole = false; pbMs = 10; pbAsked = 0;
     await X.pbFr24Track(fid, nowS - 9 * 86400);
     const asked9 = pbAsked; await X.pbFr24Track(fid, nowS - 9 * 86400, { anyAge: true });
     check('FR24\'s playback not asked of a flight past its week - unless the old pages\' player asks it (a paid account plays more)', asked9 === 0 && pbAsked === 1, [asked9, pbAsked]);
