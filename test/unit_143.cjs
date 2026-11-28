@@ -66,10 +66,43 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       // (FR24's trail of a lost flight may run on to a minute ago, up high: still asked once only while it stays gone)
       flying = true; for (let k = 0; k < 5; k++) { T2 += 60000; K2.watch([], T2); await K2.followOne(T2); }
       check('... once only, however long it stays gone (its trail running on to a minute ago up high or not)', asked2.filter(x => x === 201).length === 1 && !K2.queue.length, asked2);
+      // (1.4.4: one gone from the scans at height - the scans' miss, four in five of 12,000 were seen again: not asked)
       K2.watch([{ id: 202, alt: 9000, spd: 300 }], T2); T2 += 181000; K2.watch([], T2); T2 += 60000; K2.watch([], T2);
       await K2.followOne(T2);
-      K2.watch([{ id: 202, alt: 600, spd: 140 }], T2); T2 += 1000; K2.watch([{ id: 202, alt: 300, spd: 120 }], T2);
-      check('... one only missed by the scans (seen again): what FR24 had kept, and asked again as it comes down', asked2.filter(x => x === 202).length === 1 && put2.includes(202) && K2.queue.some(x => x.id === 202 && !x.lost) && K2.S.lostBack === 1, K2.queue.map(x => [x.id, !!x.lost]));
+      check('... one gone at height (the scans\' miss): not taken for lost, not asked', !asked2.includes(202) && !K2.queue.some(x => x.id === 202));
+      // (one lost low, then seen again: asked again as it comes down)
+      K2.watch([{ id: 203, alt: 2000, spd: 120 }], T2); T2 += 181000; K2.watch([], T2); T2 += 60000; K2.watch([], T2);
+      await K2.followOne(T2);
+      K2.watch([{ id: 203, alt: 600, spd: 100 }], T2); T2 += 1000; K2.watch([{ id: 203, alt: 300, spd: 90 }], T2);
+      check('... one lost low and seen again: what FR24 had kept, and asked again as it comes down', asked2.filter(x => x === 203).length === 1 && put2.includes(203) && K2.queue.some(x => x.id === 203 && !x.lost) && K2.S.lostBack === 1, K2.queue.map(x => [x.id, !!x.lost]));
+    }
+    // (1.4.4) the pace: rising while flights wait and FR24 answers, halved when it pushes back; one left 25 minutes let go;
+    // up to four asked at once
+    {
+      let T3 = 1796000000e3; const pend = []; let failNext = null, hold = true;
+      const two = [{ t: 1, lat: 1, lon: 1, alt: 0 }, { t: 2, lat: 1, lon: 1, alt: 0 }];
+      const K3 = createFr24Keep({ now: () => T3, cfg: {}, put: () => {}, own: () => null, meta: () => ({}), prio: () => 2,
+        follow: id => new Promise((res, rej) => { if (failNext) { const e = failNext; failNext = null; return rej(e); } if (hold) pend.push(() => res(two)); else res(two); }) });
+      const land = (id, t) => { K3.watch([{ id, alt: 9000, spd: 300 }], t); K3.watch([{ id, alt: 300, spd: 120 }], t + 1000); };
+      for (let i = 0; i < 40; i++) land(300 + i, T3);
+      T3 += 200000;
+      const r0 = K3.rate(T3); T3 += 5 * 60000 + 1; const r1 = K3.rate(T3); const r1b = K3.rate(T3 + 1000);
+      check('the pace: 15 a minute to begin, 5 more every five minutes while flights wait (not faster)', r0 === 20 && r1 === 25 && r1b === 25, [r0, r1, r1b]);
+      for (let i = 0; i < 6; i++) { if (K3.canFollow()) K3.followOne(T3); }
+      check('... up to four asked at once, the rest waiting for their answers', pend.length === 4 && !K3.canFollow(), pend.length);
+      pend.splice(0).forEach(f => f()); await sleep(10); hold = false;
+      check('... answered: more may be asked', K3.canFollow());
+      failNext = new Error('HTTP 429'); await K3.followOne(T3);
+      const st = K3.stats();
+      check('... FR24 pushing back: the pace halved (not under 15), its ceiling lowered, a minute\'s pause, the flight put back', st.perMin === 15 && st.ceiling === 20 && K3.S.pausedUntil === T3 + 60000 && K3.S.pushbacks === 1, [st.perMin, st.ceiling]);
+      T3 += 27 * 60000; const st1 = K3.S.stale; await K3.followOne(T3);
+      check('... flights left waiting 25 minutes after they were due: let go (FR24 has them no longer)', K3.S.stale - st1 >= 35 && K3.queue.length === 0, [K3.S.stale, K3.queue.length]);
+      // (a browser's copy sent while the flight flies: kept, the whole trail still asked for as it comes down)
+      const ownP = Array.from({ length: 5 }, (_, i) => [T3 / 1000 - 600 + i * 120, 50 + i * 0.01, -3]);
+      const K4 = createFr24Keep({ now: () => T3, cfg: {}, put: () => {}, own: () => ({ p: ownP }), meta: () => ({}), prio: () => 2, follow: async () => [] });
+      const r = K4.crowd({ v: 1, fid: '4400aa', p: Array.from({ length: 60 }, (_, i) => [T3 / 1000 - 620 + i * 10, 50 + (i * 10 - 20) / 120 * 0.01, -3, 9000, 300, 90, 0]) }, '9.9.9.9');
+      K4.watch([{ id: 0x4400aa, alt: 9000, spd: 300 }], T3); K4.watch([{ id: 0x4400aa, alt: 400, spd: 120 }], T3 + 1000);
+      check('a browser\'s copy of FR24\'s live trail mid-flight: kept, and the whole trail still asked for as it comes down', r.ok === true && K4.queue.some(x => x.id === 0x4400aa), r);
     }
     // (sparse: the scans' few points)
     const pts = (n, gap) => ({ p: Array.from({ length: n }, (_, i) => [1795700000 + i * gap, 50, -5]) });
@@ -345,7 +378,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     } catch (e) { check('FR24\'s scheduled times (fr24fn.cjs, boards.cjs)', false, String(e && e.stack || e).slice(0, 400)); }
     finally { fs.rmSync(store, { recursive: true, force: true }); }
     const mon = fs.readFileSync(path.join(__dirname, '../monitor/monitor.cjs'), 'utf8'), bds = fs.readFileSync(path.join(__dirname, '../src/main/06-boards.js'), 'utf8');
-    check('the keeper: the flights FR24 hides (named here as blocked, or being named) first, with those browsers asked about; 15 trails a minute', /function keepPrio\(f\) \{[\s\S]{0,400}if \(f && \(ident\.ids\.has\(f\.id\) \|\| ident\.flights\.has\(f\.id\)\)\) return 0;/.test(mon) && /perMin: 15,/.test(fs.readFileSync(path.join(__dirname, '../monitor/fr24keep.cjs'), 'utf8')));
+    check('the keeper: the flights FR24 hides (named here as blocked) first, with those browsers asked about; those being named with the light aircraft; 15 a minute to begin, rising to 120', /function keepPrio\(f\) \{[\s\S]{0,400}if \(f && ident\.ids\.has\(f\.id\)\) return 0;[\s\S]{0,200}if \(f && ident\.flights\.has\(f\.id\)\) return 1;/.test(mon) && /perMin: 15, perMinMax: 120,/.test(fs.readFileSync(path.join(__dirname, '../monitor/fr24keep.cjs'), 'utf8')) && /KEEP\.canFollow\(\)/.test(mon) && /KEEP\.rate\(\)/.test(mon));
     check('the monitor: boards\' rows noted (with their airport and kind), those kept gone through once, /fnsched, /fr24fn\'s flights given theirs', /onRow: \(r, ap, kind\) => \{[^}]*FN\.noteSched\(r, ap, kind\)/.test(mon) && /BD\.eachRow\(\(r, ap, kind\) => FN\.noteSched\(r, ap, kind\)\)/.test(mon) && /p === '\/fnsched'/.test(mon) && /FN\.schedFor\(all,/.test(mon));
     check('browsers: their boards\' rows marked where the time is FR24\'s schedule (its map boards, its schedules, its log rows)', (bds.match(/sx: /g) || []).length === 5);
   }
@@ -366,7 +399,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     check('... asked once: the year at once, not again as the rows are drawn again', (await X.wantScheds([leg], () => redrawn++)) === 0 && w.__asked.filter(a => /\/fnsched/.test(a.u)).length === 1);
     // (its flight number's other flight, two days on, not taken for it; one with no flight number none)
     const other = Object.assign({}, leg, { tStart: dep + 86400, tOff: dep + 86400, tOn: sta + 86400 - 900, tEnd: sta + 86400 - 900 });
-    check('... a flight of the number a day on (no scheduled flight within three hours): none; a light aircraft\'s row: none', X.schedOfLeg(other, 'FR4031') === null && X.schedOfLeg(Object.assign({}, leg, { cs: 'GABCD' }), '') === null);
+    // (1.4.4: the number's timetable - the same route, the same local time, the same season: its times that day, marked
+    // as from the timetable; unit_144 has the rest)
+    const inf = X.schedOfLeg(other, 'FR4031');
+    check('... a flight of the number a day on (no kept time of it): its timetable\'s - the same local time that day, marked so; a light aircraft\'s row: none', !!inf && inf.inferred === true && inf.std === dep + 86400 && inf.sta === sta + 86400 && X.schedOfLeg(Object.assign({}, leg, { cs: 'GABCD' }), '') === null, inf);
     w.close();
   }
   console.log(fails ? `\n${fails} failed` : '\nall passed');

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Flightradar24 LADD / N-A Unblocker (feed-level)
 // @namespace    tweeks.io
-// @version      1.4.3
+// @version      1.4.4
 // @description  Identifies every LADD / N/A / blocked military aircraft on Flightradar24 from public ADS-B, and injects callsign, registration, operator, age, country, MSN, squawk, vertical speed, GPS altitude, airspeeds, wind, photos, a reasoned origin/destination with a wind-corrected ETA (also for ordinary flights FR24 shows as N/A - military, private, GA, helicopters, with private landing sites; learned from 63 days of every aircraft worldwide, with live weather and closures), airport-board entries and a rebuilt 7-month flight log straight into FR24's own data - so it all renders like normal FR24 traffic.
 // @author       Finlay Clarke
 // @updateURL    https://raw.githubusercontent.com/FinlayC1/fr24-ladd-unblocker/main/dist/fr24-ladd-unblocker.user.js
@@ -100,7 +100,7 @@
   function pageInterceptor() {
     'use strict';
     var NS = '__tweeksLaddBridge';
-    var BRIDGE_V = "1.4.3";
+    var BRIDGE_V = "1.4.4";
     if (window[NS]) { try { window[NS].hello(); } catch (e) { /* ignore */ } return; }
     // the switches of the LADD Unblock window (the userscript's; kept in localStorage, so known here at document start,
     // and updated by an 'opts' message when one is changed): everything off - nothing of this part is installed but the
@@ -164,6 +164,17 @@
     }
     var stats = { reqLog: reqLog, liveFeed: 0, follow: 0, patched: 0, errors: 0, lastError: '', maskPatched: 0, maskDisabled: false, scans: 0, searchHits: 0, boardHits: 0, details: 0, lists: 0, flightDetails: 0, boardRefreshes: 0, unlocked: 0 };
     var feedHeaders = null;       // request headers of FR24's own LiveFeed requests (device id, platform, ...)
+    // (1.4.4) the public ones (feedHdrPublic: its device id, platform and grpc-web markers - never an authorization or
+    // cookie) as last seen on FR24's map, kept in FR24's own storage: a flight's trail asked for on pages with no map
+    var FEED_KEY = 'tl.feedHdr1';
+    function feedHdrSaved() {
+      try {
+        var o = JSON.parse(localStorage.getItem(FEED_KEY) || 'null'), r = {};
+        if (!o || typeof o !== 'object') return null;
+        for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k) && /^(fr24-[a-z0-9-]+|x-grpc-web|x-user-agent|content-type)$/i.test(k) && typeof o[k] === 'string' && o[k].length < 200) r[k] = o[k];
+        return r['fr24-device-id'] ? r : null;
+      } catch (e) { return null; }
+    }
     var enc = new TextEncoder();
     var fr24ImgSent = {};   // flight id -> FR24's own photos already handed to the userscript
     var dec = new TextDecoder();
@@ -861,6 +872,8 @@
         for (var k = 0; k < pts.length; k++) { var step = pts[k].t - t0 < 1800 || tN - pts[k].t < 3600 ? 15 : 90; if (!thin.length || pts[k].t - thin[thin.length - 1].t >= step || k === pts.length - 1) thin.push(pts[k]); }
         if (thin.length > 1000) { var head = thin.slice(0, 150), tail = thin.slice(-600), mid = thin.slice(150, -600), every = Math.ceil(mid.length / 250); thin = head.concat(mid.filter(function (_, i) { return i % every === 0; }), tail); }
         post('trail', { id: fid, first: pts[0], n: pts.length, maxAlt: maxAlt, pts: thin, at: Date.now(), pb: !!F.pb });
+        // (1.4.4) and FR24's whole trail as its map draws it, every point: for the player and the monitor, which keeps it
+        if (F.follow && !st.synth) trailFull(fid, pts, fs, F, fi0, '');
       }
       // (1.2.4: the aircraft's address and registration, for the squawk it was last heard with)
       if (F.follow) { var aiS = find(fs, F.ai); if (aiS && aiS.wt === 2) { var aiSf = parse(aiS.val), hxS = numOf(aiSf, 1); if (hxS > 0) st.hex = ('000000' + hxS.toString(16)).slice(-6); var rgS = strOf(aiSf, 2); if (rgS) st.reg = rgS.toUpperCase(); } }
@@ -1279,7 +1292,7 @@
         if (!this.__tlOwn && mxPbStandReq(this, url, body)) return;
         if (/fr24\.feed\.api\.v1\.Feed\/LiveFeed(?:$|\?)/.test(url)) {
           if (!this.__tlOwn) {
-            if (this.__tlHeaders && this.__tlHeaders['fr24-device-id'] && !feedHeaders) { feedHeaders = Object.assign({}, this.__tlHeaders); post('feedReady', { hdr: feedHdrPublic() }); }
+            if (this.__tlHeaders && this.__tlHeaders['fr24-device-id'] && !feedHeaders) { feedHeaders = Object.assign({}, this.__tlHeaders); post('feedReady', { hdr: feedHdrPublic() }); try { localStorage.setItem(FEED_KEY, JSON.stringify(feedHdrPublic())); } catch (e) { /* not kept */ } }
             if (this.responseType === 'arraybuffer') {
               installBinary(this, function (b) { return patchLiveFeed(b, false); });
               try { sendBody = patchLiveFeedRequest(body); } catch (e) { sendBody = body; }
@@ -1486,32 +1499,52 @@
       return n;
     }
 
-    function bgFollowTrail(id) {
-      if (!feedHeaders || !id || Date.now() - bgFollowAt < 20000) return;
-      bgFollowAt = Date.now();
+    // (1.4.4) A flight's whole FR24 trail - its follow stream's first frame, every point - handed to the userscript: the
+    // player draws it, the monitor keeps it (FR24's own track, as dense as its map's). Once a flight's trail is out, again
+    // only when it has grown (twenty points and twenty seconds), or ten minutes on. key: the userscript's ask it answers
+    var fullSent = new Map();
+    function trailFull(fid, pts, fs, F, fi0, key) {
+      var o = fullSent.get(fid), now = Date.now();
+      if (!key && o && (now - o.at < 20000 || (pts.length - o.n < 20 && now - o.at < 600000))) return;
+      fullSent.set(fid, { n: pts.length, at: now }); if (fullSent.size > 300) fullSent.delete(fullSent.keys().next().value);
+      var m = {};
+      try { var a = find(fs, F.ai); if (a && a.wt === 2) { var af = parse(a.val), hx = numOf(af, 1), rg = strOf(af, 2), ty = strOf(af, 4); if (hx > 0) m.hex = ('000000' + hx.toString(16)).slice(-6); if (rg) m.reg = rg.toUpperCase(); if (ty) m.type = ty.toUpperCase(); } } catch (e) { /* not named */ }
+      try { var cs = fi0 ? strOf(fi0, 10) : ''; if (cs) m.cs = cs.toUpperCase(); } catch (e) { /* none */ }
+      post('trailFull', { id: fid, pts: pts, m: m, gnd: !!(fi0 && numOf(fi0, 9)), at: now, key: key || '' });
+    }
+    // (key: an ask of the userscript's - the player opening a recent flight - answered whatever comes of it, and not held
+    // to the background's one every 20 s; one every 2 s. The headers: FR24's own, else those kept from its map)
+    var askFollowAt = 0;
+    function bgFollowTrail(id, key) {
+      var hdr = feedHeaders || feedHdrSaved(), nope = function () { if (key) post('trailFull', { id: id, pts: [], m: {}, at: Date.now(), key: key }); };
+      if (!hdr || !id || (key ? Date.now() - askFollowAt < 2000 : Date.now() - bgFollowAt < 20000)) return nope();
+      if (key) askFollowAt = Date.now(); else bgFollowAt = Date.now();
       var b = new Uint8Array([0x0d, id & 255, (id >>> 8) & 255, (id >>> 16) & 255, (id >>> 24) & 255]), x = new XMLHttpRequest(), done = false;
       x.__tlOwn = true;
       x.open('POST', 'https://data-feed.flightradar24.com/fr24.feed.api.v1.Feed/FollowFlight');
-      for (var k in feedHeaders) if (Object.prototype.hasOwnProperty.call(feedHeaders, k)) { try { x.setRequestHeader(k, feedHeaders[k]); } catch (e) { /* ignore */ } }
+      for (var k in hdr) if (Object.prototype.hasOwnProperty.call(hdr, k)) { try { x.setRequestHeader(k, hdr[k]); } catch (e) { /* ignore */ } }
       x.overrideMimeType('text/plain; charset=x-user-defined');
       var bytes = function () { var s = x.responseText || '', u = new Uint8Array(s.length); for (var i = 0; i < s.length; i++) u[i] = s.charCodeAt(i) & 255; return u; };
       var finish = function () {
         if (done) return; done = true;
         try {
           var u = bytes(); try { x.abort(); } catch (e) { /* closed */ }
-          if (u.length < 5 || u[0] !== 0) return;
-          var len = ((u[1] << 24) | (u[2] << 16) | (u[3] << 8) | u[4]) >>> 0; if (u.length < 5 + len) return;
+          if (u.length < 5 || u[0] !== 0) return nope();
+          var len = ((u[1] << 24) | (u[2] << 16) | (u[3] << 8) | u[4]) >>> 0; if (u.length < 5 + len) return nope();
           var fs = parse(u.subarray(5, 5 + len)), pts = [], maxAlt = 0;
           for (var i = 0; i < fs.length; i++) {
             if (fs[i].fn !== 6 || fs[i].wt !== 2) continue;
             var tp = parse(fs[i].val), talt = numOf(tp, 4); if (talt > 2147483647) talt = 0; if (talt > maxAlt) maxAlt = talt;
             pts.push({ t: numOf(tp, 1), lat: fltOf(tp, 2), lon: fltOf(tp, 3), alt: talt, gs: numOf(tp, 5), trk: numOf(tp, 6) });
           }
-          if (pts.length) { pts.sort(function (p, q) { return p.t - q.t; }); post('trail', { id: id, first: pts[0], n: pts.length, maxAlt: maxAlt, pts: pts, at: Date.now(), bg: true }); }
-        } catch (e) { stats.errors++; stats.lastError = String(e); }
+          if (!pts.length) return nope();
+          pts.sort(function (p, q) { return p.t - q.t; }); post('trail', { id: id, first: pts[0], n: pts.length, maxAlt: maxAlt, pts: pts, at: Date.now(), bg: true });
+          var efS = find(fs, FOLLOW.efi), ef0 = null; try { ef0 = efS && efS.wt === 2 ? parse(efS.val) : null; } catch (e) { ef0 = null; }
+          trailFull(id, pts, fs, FOLLOW, ef0, key || '');
+        } catch (e) { stats.errors++; stats.lastError = String(e); nope(); }
       };
       x.onprogress = function () { var s = x.responseText || ''; if (s.length >= 5) { var len = (((s.charCodeAt(1) & 255) << 24) | ((s.charCodeAt(2) & 255) << 16) | ((s.charCodeAt(3) & 255) << 8) | (s.charCodeAt(4) & 255)) >>> 0; if (s.length >= 5 + len) finish(); } };
-      x.onload = finish; x.onerror = function () { done = true; };
+      x.onload = finish; x.onerror = function () { if (!done) { done = true; nope(); } };
       setTimeout(finish, 12000);
       x.send(concat([frameHeader(0, b.length), b]).buffer);
     }
@@ -7090,7 +7123,9 @@
     function noteCard(row, apId, kind, d) {
       if (!row || !d) return; var s = d.schedule || {};
       var cHex = ''; try { cHex = mxRowHex({ id: Number(row), flight: d.flight }); } catch (e) { cHex = ''; }
-      cardInfo.set(Number(row), { fid: d.flight && d.flight.id ? String(d.flight.id) : '', reg: (d.aircraft && d.aircraft.registration) || '', atd: Number(s.atd) || 0, ata: Number(s.ata) || 0, o: Number(d.originId) || 0, dst: Number(d.destinationId) || 0, apId: apId, kind: kind, hex: cHex });
+      // (1.4.4: its flight number, callsign and whether it flies - the card's items, 'cardExtras')
+      cardInfo.set(Number(row), { fid: d.flight && d.flight.id ? String(d.flight.id) : '', reg: (d.aircraft && d.aircraft.registration) || '', atd: Number(s.atd) || 0, ata: Number(s.ata) || 0, o: Number(d.originId) || 0, dst: Number(d.destinationId) || 0, apId: apId, kind: kind, hex: cHex,
+        num: (d.flight && typeof d.flight.number === 'string' && d.flight.number) || '', cs: (d.flight && typeof d.flight.callsign === 'string' && d.flight.callsign) || '', live: !!(d.status && d.status.live) });
       if (cardInfo.size > 600) cardInfo.delete(cardInfo.keys().next().value);
     }
     var fidNum = function (s) { s = String(s || ''); return /^[0-9a-f]{5,8}$/i.test(s) ? parseInt(s, 16) : 0; };
@@ -7251,31 +7286,90 @@
       document.body.appendChild(n); oSetTimeout(function () { try { n.remove(); } catch (e) { /* gone */ } }, 3000);
     }
     function cardShare(w) {
-      var url = cardShareUrl(w); if (!url) return;
+      var url = cardShareUrl2(w); if (!url) return;
       var title = (w.reg || w.cs || 'Flight') + ' - playback';
       if (navigator.share) { navigator.share({ title: title, url: url }).catch(function () { /* closed */ }); return; }
       try { navigator.clipboard.writeText(url).then(function () { cardNote('Link copied'); }, function () { cardNote(url); }); } catch (e) { cardNote(url); }
     }
+    // (1.4.4) Every card, FR24's own as well: FR24's phone layout leaves out "Bookmark flight" and "Bookmark aircraft" (its
+    // card's actions hide them on a phone), and a card without a flight number or schedule its Download and Share. Each
+    // item a card lacks is put in, made from its Playback item: the bookmarks through FR24's own store of them (its list,
+    // its notices; past a free account's one, kept in this browser - mxBookmarks), Download as FR24's track of the flight
+    // (the userscript's trackFile), Share its address - a flight in the air FR24's own live page, else its playback
+    var CARD_BM_ICON = '<svg viewBox="-8 -8 40 40" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.2l2.6 5.5 6 .8-4.4 4.1 1.1 5.9L12 16.6l-5.3 2.9 1.1-5.9-4.4-4.1 6-.8z"/></svg>';
+    var CARD_BM_ON = CARD_BM_ICON.replace('fill="none"', 'fill="#fcd34d"').replace('stroke="currentColor"', 'stroke="#eab308"');
+    var CARD_FN_RE = /^[A-Z0-9]{2,3}\d{1,5}[A-Z]?$/, CARD_REG_RE = /^[A-Z0-9][A-Z0-9-]{1,9}$/;
+    function bmStore() { try { var p = mxPinia(), st = p && p._s && p._s.get('bookmarks'); return st && typeof st.addBookmark === 'function' ? st : null; } catch (e) { return null; } }
+    var bmLoaded = false;
+    function bmLoad() {
+      var st = bmStore(); if (bmLoaded || !st) return; bmLoaded = true;
+      // (FR24 reads its list as its bookmarks open: read once here so a card knows what is bookmarked)
+      if (!(st.count > 0) && !st.loading && typeof st.save === 'function') mxBmList().then(function (j) { try { if (j && j.data) st.save(mxBmMerge(j)); } catch (e) { /* as it was */ } });
+    }
+    function bmOn(type, ident) {
+      var st = bmStore(), L = (st && st.list) || {}, k = String(ident).toUpperCase(), list = type === 'aircraft' ? L.aircraft : L.flights;
+      return (list || []).some(function (it) { return it && String(type === 'aircraft' ? it.registration : it.flight_number).toUpperCase() === k; });
+    }
+    function cardBmLabel(el, type, ident) {
+      var on = bmOn(type, ident), label = on ? 'Remove bookmark - ' + ident : (type === 'aircraft' ? 'Bookmark aircraft - ' : 'Bookmark flight - ') + ident;
+      if (el.dataset.tlOn === (on ? '1' : '0') && el.dataset.tlLabel === label) return;
+      el.dataset.tlOn = on ? '1' : '0'; el.dataset.tlLabel = label;
+      var svg = el.querySelector('svg'); if (svg) { var tmp = document.createElement('span'); tmp.innerHTML = on ? CARD_BM_ON : CARD_BM_ICON; svg.replaceWith(tmp.firstChild); }
+      var w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), t = null;
+      for (var x = w.nextNode(); x; x = w.nextNode()) if (/\S/.test(x.nodeValue)) { t = x; break; }
+      if (t) t.nodeValue = label; else el.appendChild(document.createTextNode(label));
+    }
+    function cardBm(el) {
+      var type = el.dataset.tlType === 'aircraft' ? 'aircraft' : 'flights', ident = String(el.dataset.tlId || '').toUpperCase(); if (!ident) return;
+      var st = bmStore(), on = bmOn(type, ident), done = function () { cardBmLabel(el, type, ident); };
+      if (st) { try { Promise.resolve(on ? st.removeBookmark({ type: type, identifier: ident }) : st.addBookmark({ type: type, identifier: ident })).then(done, done); return; } catch (e) { /* FR24's store would not: asked directly */ } }
+      // (no store of FR24's on the page: FR24's own address, as its store asks it - past its limit kept here, mxBookmarks)
+      window.fetch('https://www.flightradar24.com/webapi/v1/bookmarks', { method: on ? 'DELETE' : 'POST', credentials: 'include', headers: Object.assign({ 'content-type': 'application/json' }, mxBmHdr), body: JSON.stringify({ type: type, identifier: ident }) })
+        .then(function (r) { return r.ok ? r.json() : null; }).then(function (j) { var s2 = bmStore(); if (j && j.data && s2 && typeof s2.save === 'function') s2.save(j); cardNote(j ? (on ? 'Bookmark removed' : 'Bookmark added') : 'Unable to change the bookmark'); done(); }, function () { cardNote('Unable to change the bookmark'); });
+    }
+    // (what a card is of: this script's flight (boardWant), else FR24's as its card's own answer has it)
+    function cardFacts(card) {
+      var w = null; try { w = boardWant(card); } catch (e) { w = null; }
+      var cd = cardInfo.get(rowIdOf(card)) || {}, fid = fidNum(cd.fid);
+      var reg = String((w && w.reg) || cd.reg || regOfCard(card) || '').toUpperCase(), fn = String(cd.num || '').toUpperCase(), cs = String((w && w.cs) || cd.cs || '').toUpperCase();
+      if (!w && fid) w = { id: fid, hex: '', reg: reg, cs: cs, dep: Number(cd.atd) || 0, fr24: true, live: !!cd.live };
+      return { w: w, reg: CARD_REG_RE.test(reg) ? reg : '', fn: CARD_FN_RE.test(fn) ? fn : '' };
+    }
+    function cardHasId(card, id) { return !!card.querySelector('[data-testid="flight-actions__action-' + id + '"]'); }
     function cardExtras() {
       var cards = document.querySelectorAll('[id^="airport_schedule_"], [data-testid^="airport-panel__schedules__flight__"]');
+      if (cards.length) bmLoad();
       for (var i = 0; i < cards.length; i++) {
         var card = cards[i], pb = cardPbItem(card); if (!pb) continue;
-        var w = null; try { w = boardWant(card); } catch (e) { w = null; } if (!w) continue;
-        if (!card.querySelector('.tl-card-dl') && !cardHas(card, /^download csv\/kml$/i)) {
+        var f = cardFacts(card), w = f.w;
+        if (w && !card.querySelector('.tl-card-dl') && !cardHasId(card, 'download_csv_kml') && !cardHas(card, /^download csv\/kml$/i)) {
           var dl = cardItem(pb, 'Download CSV/KML', CARD_DL_ICON, 'tl-card-dl'); pb.parentNode.insertBefore(dl, pb);
           var pick = document.createElement('div'); pick.className = 'tl-card-dlpick'; pick.style.cssText = 'display:none;gap:10px;padding:4px 0 8px 56px';
           ['CSV', 'KML'].forEach(function (k) { var b = document.createElement('button'); b.type = 'button'; b.textContent = k; b.dataset.tlKind = k.toLowerCase(); b.style.cssText = 'border:1px solid currentColor;border-radius:16px;padding:4px 14px;background:none;color:inherit;font:inherit;cursor:pointer'; pick.appendChild(b); });
           dl.style.color = getComputedStyle(pb).color; pick.style.color = getComputedStyle(pb).color;
           pb.parentNode.insertBefore(pick, pb);
         }
-        if (!card.querySelector('.tl-card-share') && !cardHas(card, /^share$/i)) { var sh = cardItem(pb, 'Share', CARD_SHARE_ICON, 'tl-card-share'); pb.parentNode.insertBefore(sh, pb.nextSibling); }
+        if (w && !card.querySelector('.tl-card-share') && !cardHasId(card, 'share') && !cardHas(card, /^share$/i)) { var sh = cardItem(pb, 'Share', CARD_SHARE_ICON, 'tl-card-share'); pb.parentNode.insertBefore(sh, pb.nextSibling); }
+        // (where FR24's own card has them: the aircraft's, then the flight number's, before Download)
+        var dlEl = card.querySelector('.tl-card-dl') || card.querySelector('[data-testid="flight-actions__action-download_csv_kml"]'), anchor = dlEl && dlEl.parentNode === pb.parentNode ? dlEl : pb;
+        [['aircraft', f.reg, 'bookmark-aircraft'], ['flights', f.fn, 'bookmark-flight']].forEach(function (b) {
+          if (!b[1] || cardHasId(card, b[2])) return;
+          var el = card.querySelector('.tl-card-bm[data-tl-type="' + b[0] + '"]');
+          if (el && el.dataset.tlId !== b[1]) { el.remove(); el = null; }
+          if (!el) { el = cardItem(pb, 'Bookmark', CARD_BM_ICON, 'tl-card-bm'); el.dataset.tlType = b[0]; el.dataset.tlId = b[1]; pb.parentNode.insertBefore(el, anchor); }
+          cardBmLabel(el, b[0], b[1]);
+        });
       }
     }
+    // (a flight in the air shared as FR24's own live page of it; else its playback)
+    function cardShareUrl2(w) { return w && w.fr24 && w.live && w.id > 0 ? location.origin + '/' + encodeURIComponent(String(w.cs || w.reg || 'flight').replace(/[^A-Za-z0-9-]/g, '')) + '/' + Number(w.id).toString(16) : cardShareUrl(w); }
     document.addEventListener('click', function (ev) {
       var t = ev.target && ev.target.nodeType === 1 ? ev.target : ev.target && ev.target.parentElement; if (!t || !t.closest) return;
-      var it = t.closest('.tl-card-dl, .tl-card-share, .tl-card-dlpick button'); if (!it) return;
-      var card = it.closest('[id^="airport_schedule_"], [data-testid^="airport-panel__schedules__flight__"]'), w = null; try { w = card ? boardWant(card) : null; } catch (e) { w = null; } if (!w) return;
+      var it = t.closest('.tl-card-dl, .tl-card-share, .tl-card-dlpick button, .tl-card-bm'); if (!it) return;
+      var card = it.closest('[id^="airport_schedule_"], [data-testid^="airport-panel__schedules__flight__"]'); if (!card) return;
       ev.preventDefault(); ev.stopImmediatePropagation();
+      if (it.classList.contains('tl-card-bm')) { cardBm(it); return; }
+      var w = cardFacts(card).w; if (!w) return;
       if (it.classList.contains('tl-card-share')) { cardShare(w); return; }
       if (it.classList.contains('tl-card-dl')) { var pk = it.nextElementSibling; if (pk && pk.classList.contains('tl-card-dlpick')) pk.style.display = pk.style.display === 'none' ? 'flex' : 'none'; return; }
       cardSave(w, it.dataset.tlKind === 'kml' ? 'kml' : 'csv');
@@ -7301,7 +7395,7 @@
     // tip - only where the main map has "Show trail tooltip" on, in the main map's units. And the map as the main map
     // has it ('set', 06-classic clMainSet): its style (FR24's own styles of Google's map read from FR24's build, on
     // FR24's server), its brightness, its day and night line at the moment played
-    var clm = { map: null, host: null, ov: null, cv: null, pv: null, lv: null, dim: null, tip: null, tipBody: null, tipOff: 0, pts: [], cols: [], sp: [], o: null, d: null, route: false, follow: false, pos: null, cover: 0, hover: -1, icon: null, iconFor: '', due: false, gm: null, tbl: null, pin: null, t: 0, type: 'hybrid', set: { style: 'hybrid', brightness: 100, night: false, tip: true, alt: 'ft', spd: 'kt' }, fs: null, fsP: null, col: null, colP: null, srcs: null, gap: 300 };
+    var clm = { map: null, host: null, ov: null, cv: null, pv: null, lv: null, dim: null, tip: null, tipBody: null, tipOff: 0, pts: [], cols: [], sp: [], o: null, d: null, route: false, follow: false, pos: null, cover: 0, hover: -1, icon: null, iconFor: '', due: false, gm: null, tbl: null, pin: null, t: 0, type: 'hybrid', set: { style: 'hybrid', brightness: 100, night: false, tip: true, alt: 'ft', spd: 'kt', atc: 'none', navdata: 'none', oceanic: false, atcOp: 100, chartsOp: 100 }, night: null, nightKey: '', layersKey: '', layerTypes: [], otr: [], otrP: null, fs: null, fsP: null, col: null, colP: null, srcs: null, gap: 300 };
     function clmGoogle() {
       if (clm.gm) return clm.gm;
       clm.gm = new Promise(function (res) {
@@ -7487,17 +7581,74 @@
       var gl = B[1] + (A[1] - B[1]) * (180 - B[0]) / (A[0] + 360 - B[0]), E = north ? CLM_MERC : -CLM_MERC;
       return [[-180, gl]].concat(s, [[180, gl], [180, E], [-180, E]]);
     }
-    function clmNight(g, v) {
-      var ms = (clm.t > 0 ? Math.floor(clm.t / 60) * 60 : Math.floor(Date.now() / 60000) * 60) * 1000, sun = clmSun(ms), c = { lat: -sun.lat, lon: sun.lon + (sun.lon > 0 ? -180 : 180) };
-      g.fillStyle = 'rgba(0,0,0,' + (25 / 255) + ')';
-      CLM_NIGHT.forEach(function (n) {
-        var ring = clmRing(c, n).map(function (q) { return v.px(q[1], q[0]); }), x0 = Infinity, x1 = -Infinity;
-        ring.forEach(function (q) { if (q.x < x0) x0 = q.x; if (q.x > x1) x1 = q.x; });
-        for (var k = -3; k <= 3; k++) {
-          var dx = k * v.ww; if (x1 + dx < 0 || x0 + dx > v.w) continue;
-          g.beginPath(); ring.forEach(function (q, i) { if (i) g.lineTo(q.x + dx, q.y); else g.moveTo(q.x + dx, q.y); }); g.closePath(); g.fill();
-        }
-      });
+    // (1.4.4) The night as Google's own shapes on the map - four, each FR24's 25 of 255 of black: the map moves and scales
+    // them with itself, so they stay where they are on it as it zooms (1.4.3 drew them on a sheet the size of the view,
+    // drawn again only once the zoom was over: the shade slid about at every turn of the wheel). Made again only when the
+    // minute played changes. A ring about a pole is closed along the map's edge in steps of 60 degrees (Google draws the
+    // shorter way between two points)
+    function clmGPath(ring) {
+      var gm = window.google.maps, k = ring.length;
+      if (k >= 4 && ring[k - 2][0] === 180 && ring[k - 1][0] === -180 && Math.abs(ring[k - 1][1]) === CLM_MERC) { var E = ring[k - 1][1]; ring = ring.slice(0, k - 2).concat([[180, E], [120, E], [60, E], [0, E], [-60, E], [-120, E], [-180, E]]); }
+      return ring.map(function (q) { return new gm.LatLng(q[1], q[0]); });
+    }
+    function clmNight() {
+      var m = clm.map; if (!m || !window.google || !window.google.maps || typeof window.google.maps.Polygon !== 'function') return;
+      if (!clm.set.night) { (clm.night || []).forEach(function (p) { p.setMap(null); }); clm.nightKey = ''; return; }
+      var gm = window.google.maps, minute = clm.t > 0 ? Math.floor(clm.t / 60) : Math.floor(Date.now() / 60000), key = String(minute);
+      if (!clm.night) clm.night = CLM_NIGHT.map(function () { return new gm.Polygon({ strokeWeight: 0, strokeOpacity: 0, fillColor: '#000000', fillOpacity: 25 / 255, clickable: false, zIndex: 0 }); });
+      if (key === clm.nightKey) return;
+      clm.nightKey = key;
+      var sun = clmSun(minute * 60000), c = { lat: -sun.lat, lon: sun.lon + (sun.lon > 0 ? -180 : 180) };
+      CLM_NIGHT.forEach(function (n, i) { clm.night[i].setPaths([clmGPath(clmRing(c, n))]); clm.night[i].setMap(m); });
+    }
+    // (1.4.4) The main map's ATC boundaries (red, green or blue) and aeronautical charts (high, low, navaids): FR24's own
+    // pictures from its tile server, as its map shows them, at its opacity for them here (the sliders 'mxOpCss' adds)
+    var CLM_TILES = 'https://tiles.flightradar24.com', CLM_NAV = { high_altitude: 'navdata_ha', low_altitude: 'navdata_la', navaid: 'navaid' };
+    function clmTileType(layer, op) {
+      var gm = window.google.maps;
+      return new gm.ImageMapType({ name: layer, tileSize: new gm.Size(256, 256), maxZoom: 22, opacity: op / 100, getTileUrl: function (c, z) {
+        var n = Math.pow(2, z); if (!c || c.y < 0 || c.y >= n) return null;
+        return CLM_TILES + '/' + layer + '/' + z + '/' + (((c.x % n) + n) % n) + '/' + c.y + '/' + ((window.devicePixelRatio || 1) > 1 ? 'tile@2x.png' : 'tile.png');
+      } });
+    }
+    function clmLayers() {
+      var m = clm.map, gm = window.google && window.google.maps; if (!m || !gm || typeof gm.ImageMapType !== 'function' || !m.overlayMapTypes) return;
+      var c = clm.set, want = [], nav = CLM_NAV[c.navdata] || '', atc = c.atc && c.atc !== 'none' ? (c.atc === 'green' ? 'atc_boundaries_green' : c.atc === 'blue' ? 'atc_boundaries_blue' : 'atc_boundaries') : '';
+      if (nav) want.push([nav, c.chartsOp || 100]);
+      if (atc) want.push([atc, c.atcOp || 100]);
+      var key = want.map(function (w) { return w.join(':'); }).join('|'); if (key === clm.layersKey) return;
+      clm.layersKey = key;
+      var ov = m.overlayMapTypes;
+      (clm.layerTypes || []).forEach(function (t) { var a = ov.getArray(), i = a.indexOf(t); if (i >= 0) ov.removeAt(i); });
+      clm.layerTypes = want.map(function (w) { var t = clmTileType(w[0], w[1]); ov.push(t); return t; });
+    }
+    // (1.4.4) The main map's oceanic tracks - FR24's own answer for them (this page's: FR24's where it gives one, else the
+    // day's NAT and PACOTS messages) - as FR24 draws them: east green, west cyan, at 100 of 255, along the great circle.
+    // The tracks of now only, so only on a flight of the last eighteen hours
+    function clmOceanic() {
+      var m = clm.map, gm = window.google && window.google.maps; if (!m || !gm || typeof gm.Polyline !== 'function') return;
+      var last = clm.pts.length ? clm.pts[clm.pts.length - 1][0] : 0, ago = Date.now() / 1000 - last, on = !!clm.set.oceanic && last > 0 && ago < 18 * 3600 && ago > -3600;
+      (clm.otr || []).forEach(function (p) { p.setMap(on ? m : null); });
+      if (!on || clm.otrP) return;
+      // (FR24's own answer drawn as it comes; this page's - FR24's with the Pacific's tracks, or built here where FR24 gives
+      // none - put in its place when it is in: it waits on the monitor)
+      var url = 'https://www.flightradar24.com/json/tracks', final = false;
+      var draw = function (j, merged) {
+        if (!j || typeof j !== 'object' || (final && !merged)) return;
+        var lines = [];
+        Object.keys(j).forEach(function (k) {
+          var t = j[k], pts = t && t.p && typeof t.p === 'object' ? Object.keys(t.p).map(function (i) { return t.p[i]; }) : [];
+          var path = pts.filter(function (q) { return q && isFinite(Number(q.lat)) && isFinite(Number(q.lon)); }).map(function (q) { return new gm.LatLng(Number(q.lat), Number(q.lon)); });
+          if (path.length >= 2) lines.push(new gm.Polyline({ path: path, geodesic: true, strokeColor: t.d === 'WEST' ? '#00ffff' : '#00ff00', strokeOpacity: 100 / 255, strokeWeight: 1, clickable: false, zIndex: 1 }));
+        });
+        if (!lines.length) return;
+        if (merged) final = true;
+        (clm.otr || []).forEach(function (p) { p.setMap(null); });
+        clm.otr = lines; clmOceanic();
+      };
+      var json = function (r) { return r && r.ok ? r.json() : null; };
+      clm.otrP = window.fetch(url, { credentials: 'include' }).then(json).then(function (j) { draw(j, true); }).catch(function () { clm.otrP = clm.otr.length ? clm.otrP : null; });
+      oFetch.call(window, url, { credentials: 'include' }).then(json).then(function (j) { draw(j, false); }).catch(function () { /* this page's then */ });
     }
     function clmSoon() { if (clm.due) return; clm.due = true; requestAnimationFrame(function () { clm.due = false; clmDraw(); }); }
     function clmOverlay() {
@@ -7527,7 +7678,9 @@
       var w = clm.host.clientWidth, h = clm.host.clientHeight, c = proj.fromLatLngToDivPixel(map.getCenter()), L = c.x - w / 2, T = c.y - h / 2, r = window.devicePixelRatio || 1;
       [clm.cv, clm.pv].forEach(function (x) { x.style.left = L + 'px'; x.style.top = T + 'px'; x.style.width = w + 'px'; x.style.height = h + 'px'; var W = Math.round(w * r), H = Math.round(h * r); if (x.width !== W) x.width = W; if (x.height !== H) x.height = H; });
       if (clm.lv) { var LW = Math.round(w * r), LH = Math.round(h * r); if (clm.lv.width !== LW) clm.lv.width = LW; if (clm.lv.height !== LH) clm.lv.height = LH; }
-      if (clm.dim) { var ds = clm.dim.style; ds.left = L + 'px'; ds.top = T + 'px'; ds.width = w + 'px'; ds.height = h + 'px'; }
+      // (1.4.4: the brightness's sheet nine views wide and high about the view - the map scales its panes as it zooms, and a
+      // sheet the size of the view left the map's edges bright until the zoom was over)
+      if (clm.dim) { var ds = clm.dim.style; ds.left = (L - 4 * w) + 'px'; ds.top = (T - 4 * h) + 'px'; ds.width = 9 * w + 'px'; ds.height = 9 * h + 'px'; }
       var ww = proj.getWorldWidth(), gm = window.google.maps;
       // (a flight across the date line: its longitudes run on - the whole track put by the world nearest the view)
       var px = function (lat, lon) { var p = proj.fromLatLngToDivPixel(new gm.LatLng(lat, lon, true)); return { x: p.x - L, y: p.y - T }; };
@@ -7547,8 +7700,8 @@
       var v = clmView(); if (!v) return;
       var g = clm.cv.getContext('2d'); g.setTransform(v.r, 0, 0, v.r, 0, 0); g.clearRect(0, 0, v.w, v.h);
       var P = clm.pts, cols = clm.cols, sp = clm.sp = P.map(function (p) { return v.px(p[1], p[2]); }), A = 100 / 255;
-      // (the main map's day and night line, at the moment played)
-      if (clm.set.night) { try { clmNight(g, v); } catch (e) { /* no line */ } }
+      // (the main map's day and night line, at the moment played: Google's own shapes - clmNight)
+      try { clmNight(); } catch (e) { /* no line */ }
       // (the great circle between its airports, as FR24's map draws a flight's route: a thin dark dashed line)
       if (clm.route && clm.o && clm.d) {
         g.beginPath(); for (var k = 0; k <= 96; k++) { var gc = clmGc(clm.o, clm.d, k / 96), gp = v.px(gc[0], gc[1]); if (k) g.lineTo(gp.x, gp.y); else g.moveTo(gp.x, gp.y); }
@@ -7667,8 +7820,14 @@
       if (typeof s.tip === 'boolean') c.tip = s.tip;
       if (s.alt === 'ft' || s.alt === 'm') c.alt = s.alt;
       if (CLM_SPD[s.spd]) c.spd = s.spd;
+      // (1.4.4: its ATC boundaries, charts and oceanic tracks, and the opacity of the first two)
+      if (/^(?:none|red|green|blue)$/.test(String(s.atc))) c.atc = s.atc;
+      if (/^(?:none|high_altitude|low_altitude|navaid)$/.test(String(s.navdata))) c.navdata = s.navdata;
+      if (typeof s.oceanic === 'boolean') c.oceanic = s.oceanic;
+      ['atcOp', 'chartsOp'].forEach(function (k) { var v = Number(s[k]); if (isFinite(v) && v >= 5 && v <= 100) c[k] = Math.round(v); });
       if (!c.tip) clmTipHide(true);
       clmBright();
+      try { clmLayers(); clmOceanic(); } catch (e) { /* as they were */ }
     }
     function clmOp(d) {
       var op = d.op;
@@ -7689,6 +7848,7 @@
             clmColFn();
           }
           clmType(d.type || clm.set.style || 'hybrid');
+          try { clmLayers(); } catch (e) { /* none */ }
           post('clMapSt', { ok: true });
         });
         return;
@@ -7699,6 +7859,7 @@
         // (the main map's style as it is now - or the toolbar's, chosen on this page)
         if (typeof d.type === 'string' && d.type && d.type !== clm.type) clmType(d.type);
         clm.pts = Array.isArray(d.pts) ? d.pts : []; clm.o = d.o || null; clm.d = d.d || null; clm.cover = Number(d.cover) || 0; clm.hover = -1; clm.pos = null;
+        try { clmOceanic(); } catch (e) { /* none */ }
         clm.cols = clm.pts.map(function (p) { return clmCol(p[3]); });
         clm.t = clm.pts.length ? Number(clm.pts[0][0]) || 0 : 0;
         // (a hole: FR24's two minutes unheard, in a track of a position a minute or closer (FR24's own); five minutes in
@@ -7785,7 +7946,7 @@
       }
       else if (d.__tweeksLadd === 'boardArch') acceptBoardArch(d);
       else if (d.__tweeksLadd === 'mxGot') mxGotMsg(d);
-      else if (d.__tweeksLadd === 'needTrail') bgFollowTrail(Number(d.id) || 0);
+      else if (d.__tweeksLadd === 'needTrail') bgFollowTrail(Number(d.id) || 0, typeof d.key === 'string' && /^l\d{1,9}$/.test(d.key) ? d.key : '');
       else if (d.__tweeksLadd === 'pubIds') { (d.rows || []).forEach(function (r) { if (r && r[0]) pubIds.set(String(r[0]).toUpperCase(), { o: r[1] || '', a: Number(r[2]) || 0, m: r[3] || '', c: Number(r[4]) || 0 }); }); if (pubIds.size > 30000) { var drop = pubIds.size - 25000; pubIds.forEach(function (v, k) { if (drop-- > 0) pubIds.delete(k); }); } }
       else if (d.__tweeksLadd === 'photoReq') { if (d.hex) fetchPhotos(d.hex, d.reg, !!d.pri); }
       // (OpenStreetMap's Overpass answers a browser's own request; the userscript asks it through here)
@@ -7848,7 +8009,7 @@
       return { req: req, resp: resp, stats: function () { return stats; }, v: 1 };
     })();
     window[NS] = { resolved: resolved, routes: routes, naRecs: naRecs, naRoutes: naRoutes, telem: telem, hist: hist, lastPos: lastPos, photoCache: photoCache, psCache: psCache, stats: stats, fetchPhotos: fetchPhotos, hello: function () { post('ready', { oaWant: oaWant, stats: stats, feedReady: !!feedHeaders, v: BRIDGE_V }); }, v: BRIDGE_V };
-    if (window.__tlTestHook) try { window.__tlTestHook({ clm: clm, clmOp: clmOp, clmSet: clmSet, clmLitAt: clmLitAt, clmLitJson: clmLitJson, clmSun: clmSun, clmRing: clmRing, clmNum: clmNum, clmCol: clmCol, clmStyles: clmStyles, clmColFn: clmColFn, clmChunk: clmChunk, mxPbRelPut: mxPbRelPut, mxPbVeilFail: mxPbVeilFail, cardItem: cardItem, cardPbItem: cardPbItem, mxPbPhoneUrl: mxPbPhoneUrl, iconNote: iconNote, iconFor: iconFor, mxPbFlightMsg: mxPbFlightMsg, mxPbTag: mxPbTag, mxPbRunways: mxPbRunways, mxPbBadges: mxPbBadges, noteCard: noteCard, mxPbVeilOn: mxPbVeilOn, mxPbVeilOff: mxPbVeilOff, mxPbLogId: mxPbLogId, mxPbLinkId: mxPbLinkId, mxPbEnrich: mxPbEnrich, mxPbInfo: mxPbInfo, mxPbBackLabel: mxPbBackLabel, mxPbBackTo: mxPbBackTo, mxSec: mxSec, csOf: csOf, patchTopFlights: patchTopFlights, onTopGot: onTopGot, topNames: topNames, fillFlightList: fillFlightList, routeRows: routeRows, liveDestFix: liveDestFix, hist: hist, preloaded: function () { return preloaded; }, parse: parse, photoFits: photoFits, makerOf: makerOf, patchFollow: patchFollow, patchFlightMsg: patchFlightMsg, pushFollow: pushFollow, followSt: function () { return followSt; }, setFollowSt: function (s) { followSt = s; }, shownPhotos: shownPhotos, photoCache: photoCache, FOLLOW: FOLLOW, DETAILS: DETAILS, fLen: fLen, fStr: fStr, fVar: fVar, patchFlight: patchFlight, patchLiveFeed: patchLiveFeed, fr24Named: fr24Named, psState: function () { return { q: psQ.length, busy: psBusy, last: psLast, blockedFor: Math.max(0, psBlockedUntil - Date.now()), pri: Array.from(psPri), jobs: photoJobs.size, head: psQ.slice(0, 3).map(function (j) { return j.hex; }) }; }, acceptPubTel: acceptPubTel, pubTelFor: pubTelFor, fillNativeCard: fillNativeCard, regsOfCallsign: regsOfCallsign, categoryOf: categoryOf, placeShort: placeShort, nativeFill: nativeFill, natInfo: natInfo, addArch: addArch, acceptBoardArch: acceptBoardArch, telem: telem, b64Encode: b64Encode, b64DecodeInto: b64DecodeInto, frameHeader: frameHeader, concat: concat, varintInt32: varintInt32, PLAYBACK: PLAYBACK, patchPlayback: patchPlayback, patchPlaybackRequest: patchPlaybackRequest, pbRoutes: pbRoutes, pbTelAt: pbTelAt, setPbTrace: function (t) { pbTrace = t; }, patchList: patchList, acceptSites: acceptSites, listSig: listSig, mergeRoutes: mergeRoutes, applyRoutes: applyRoutes, routesAdd: routesAdd, applyAirport: applyAirport, applyBoardPage: applyBoardPage, applyStats: applyStats, mergeFlights: mergeFlights, apData: apData, telAt: telAt, noteTelem: noteTelem, pbTraceOf: function () { return pbTrace; }, logoOf: logoOf, archDetail: archDetail, tsOf: tsOf, noteAirportJson: noteAirportJson, rwyOf: rwyOf, rwyPanel: rwyPanel, panelTick: panelTick, panelData: panelData, promoSlots: promoSlots, acceptAirportPanel: acceptAirportPanel, unlockRunways: unlockRunways, mvRows: mvRows, mvKept: mvKept, dayOf: dayOf, pbPanelTick: pbPanelTick, logoFix: logoFix, liveEntries: liveEntries, pbPos: pbPos, unlockFeed: unlockFeed, derivedVs: derivedVs, altHist: altHist, acceptAir: acceptAir, airCache: airCache, flushAir: flushAir, airWant: function () { return airWant; }, lastPos: lastPos, resolved: resolved, stats: stats, pbFind: pbFind, inBar: inBar, pbBlk: pbBlk, cardInfo: cardInfo, boardRowsSeen: boardRowsSeen, archById: archById, placeBoard: placeBoard, stopBoardHold: stopBoardHold, needBoardArch: needBoardArch, mx: mx, mxPatchCore: mxPatchCore, mxAuth: mxAuth, mxNatList: mxNatList, mxTrackOk: mxTrackOk, stripRestriction: stripRestriction, mxBmMerge: mxBmMerge, mxBmItem: mxBmItem, mxMonTile: mxMonTile, mxMonOr: mxMonOr, mxPinVer: mxPinVer, mxAirportHistory: mxAirportHistory, mxHistItems: mxHistItems, mxTrackFile: mxTrackFile, mxDataTick: mxDataTick, mxPbProps: mxPbProps, mxPbShow: mxPbShow, mxPbStandIn: mxPbStandIn, mxPbReadAt: mxPbReadAt, mxPbStand: mxPbStand, mxBoardRwy: mxBoardRwy, reqIdOf: reqIdOf, mxPbOpen: mxPbOpen, mxPbTake: mxPbTake, setNav: function (f) { mxNav = f; }, mxPbAway: mxPbAway, mxLegacyPbJson: mxLegacyPbJson, mxLegacyPb: mxLegacyPb, mxPbFlags: mxPbFlags, mxPbSynId: mxPbSynId, mxPbParam: mxPbParam, setPbWanted: function (v) { mxPbWanted = v; }, mxPlans: function () { return mxPlans; }, mxLiveRunways: mxLiveRunways, mxRwy: mxRwy, mxSetApply: mxSetApply, mxSetNote: mxSetNote, mxSetKept: mxSetKept, mxLastClicked: mxLastClicked, mxLcList: mxLcList, onLcClick: onLcClick, mxLcFill: mxLcFill, cardRwy: cardRwy, naEndsFill: naEndsFill, onEndsGot: onEndsGot, naEnds: naEnds, boardWant: boardWant, mxLegacyImages: mxLegacyImages, rwyInUse: rwyInUse, windOfText: windOfText, mxRwyAirport: mxRwyAirport, mxRwyByHex: mxRwyByHex, mxRowHex: mxRowHex, mxDataEnds: mxDataEnds, rwyUsePanel: rwyUsePanel, apWxPanel: apWxPanel, apWxData: apWxData, apWxOf: apWxOf, mxApWxAdd: mxApWxAdd, vsNoLock: vsNoLock, statsUsage: statsUsage, statsMoves: statsMoves, apDataOf: apDataOf, acceptOa: acceptOa, oaAirportJson: oaAirportJson, oaMap: oaMap, oaRefs: fr24Refs, setOaBase: function (b) { oaBase = b; oaShown = 'x'; }, oaStoreRow: oaStoreRow, setViewBox: function (b) { viewBox = b; }, oaView: oaView, sunTimes: sunTimes, tzText: tzText, panelCodeFields: panelCodeFields, oaLinkPressed: oaLinkPressed, oaRefHref: oaRefHref, acceptOaOne: acceptOaOne, oaLost: function () { return oaLost; }, acceptOaFrom: acceptOaFrom, oaCodeLine: oaCodeLine, noteFr24Codes: noteFr24Codes, oaDupe: oaDupe, dirTick: dirTick, acceptOaDir: acceptOaDir, searchMerge: searchMerge, apSearchMerge: apSearchMerge, oaMatchRows: oaMatchRows, oaOneGet: oaOneGet, oaFillTables: oaFillTables, refOf: refOf, fieldShortName: fieldShortName, closestMerge: closestMerge, heliText: heliText, oaFast: function () { return oaFast; }, setOaNav: function (f) { oaNav = f; }, oaWantNow: function () { return oaWant; }, oaApi: oaApi, oaPageReq: oaPageReq, oaPageOf: oaPageOf, acMerge: acMerge, acStrip: acStrip, acMergeAdd: acMergeAdd, acSig: acSig, acDirFastPage: acDirFastPage, dirFastPage: dirFastPage, dirApply: dirApply, dirKeyOf: dirKeyOf, veilOn: veilOn, veilOff: veilOff, mxBmOaWx: mxBmOaWx, apWxFr24: apWxFr24, bmCodesTick: bmCodesTick, oaIataMode: oaIataMode, acPageReq: acPageReq, acPageOf: acPageOf, acPaginator: acPaginator, acTick: acTick, acceptAcDir: acceptAcDir, acceptAcPage: acceptAcPage, acAskPage: acAskPage, acLinkPressed: acLinkPressed, acceptAcFrom: acceptAcFrom, setAcNav: function (f) { acNav = f; }, acAddGet: acAddGet, acRefGet: acRefGet, statsUnlock: statsUnlock, onApWxGot: onApWxGot, mxStat: function () { return mx; }, mxTracksPac: mxTracksPac, mxPacParse: mxPacParse, mxPacots: mxPacots, acLegDir: acLegDir, acLegPage: acLegPage, acLegTick: acLegTick, acMaker: acMaker, acMakers: acMakers, patchListFor: patchList, listRowsFor: listRowsFor, listApCompact: listApCompact, listUnknown: listUnknown, setPac: function (o) { mxPac = { at: Date.now(), o: o }; }, rwyUseData: rwyUseData, rwyUseWant: rwyUseWant, cardRwyFill: cardRwyFill, rwyUseKept: rwyUseKept, mxLcTick: mxLcTick, mxBmMax: mxBmMax, mxNatParse: mxNatParse, mxAirsigList: mxAirsigList, mxStations: mxStations, mxLightning: mxLightning, mxLx: mxLx, mxFetch: mxFetch, mxWxText: mxWxText, mxWxKind: mxWxKind, mxCsv: mxCsv, patchLiveFeedRequest: patchLiveFeedRequest, mxCats: mxCats, mxOp: mxOp, mxLevels: mxLevels, mxNearest: mxNearest, MX_ICE: MX_ICE, MX_TURB: MX_TURB, mxWafsUrl: mxWafsUrl, routes: routes, setCurFollow: function (id) { curFollowId = id; } }); } catch (e) { /* ignore */ }
+    if (window.__tlTestHook) try { window.__tlTestHook({ clm: clm, clmOp: clmOp, clmSet: clmSet, clmLitAt: clmLitAt, clmLitJson: clmLitJson, clmSun: clmSun, clmRing: clmRing, clmNum: clmNum, clmCol: clmCol, clmStyles: clmStyles, clmColFn: clmColFn, clmChunk: clmChunk, mxPbRelPut: mxPbRelPut, mxPbVeilFail: mxPbVeilFail, cardItem: cardItem, cardPbItem: cardPbItem, mxPbPhoneUrl: mxPbPhoneUrl, iconNote: iconNote, iconFor: iconFor, mxPbFlightMsg: mxPbFlightMsg, mxPbTag: mxPbTag, mxPbRunways: mxPbRunways, mxPbBadges: mxPbBadges, noteCard: noteCard, cardExtras: cardExtras, cardFacts: cardFacts, bmOn: bmOn, bmStore: bmStore, trailFull: trailFull, bgFollowTrail: bgFollowTrail, feedHdrSaved: feedHdrSaved, clmGPath: clmGPath, mxPbVeilOn: mxPbVeilOn, mxPbVeilOff: mxPbVeilOff, mxPbLogId: mxPbLogId, mxPbLinkId: mxPbLinkId, mxPbEnrich: mxPbEnrich, mxPbInfo: mxPbInfo, mxPbBackLabel: mxPbBackLabel, mxPbBackTo: mxPbBackTo, mxSec: mxSec, csOf: csOf, patchTopFlights: patchTopFlights, onTopGot: onTopGot, topNames: topNames, fillFlightList: fillFlightList, routeRows: routeRows, liveDestFix: liveDestFix, hist: hist, preloaded: function () { return preloaded; }, parse: parse, photoFits: photoFits, makerOf: makerOf, patchFollow: patchFollow, patchFlightMsg: patchFlightMsg, pushFollow: pushFollow, followSt: function () { return followSt; }, setFollowSt: function (s) { followSt = s; }, shownPhotos: shownPhotos, photoCache: photoCache, FOLLOW: FOLLOW, DETAILS: DETAILS, fLen: fLen, fStr: fStr, fVar: fVar, patchFlight: patchFlight, patchLiveFeed: patchLiveFeed, fr24Named: fr24Named, psState: function () { return { q: psQ.length, busy: psBusy, last: psLast, blockedFor: Math.max(0, psBlockedUntil - Date.now()), pri: Array.from(psPri), jobs: photoJobs.size, head: psQ.slice(0, 3).map(function (j) { return j.hex; }) }; }, acceptPubTel: acceptPubTel, pubTelFor: pubTelFor, fillNativeCard: fillNativeCard, regsOfCallsign: regsOfCallsign, categoryOf: categoryOf, placeShort: placeShort, nativeFill: nativeFill, natInfo: natInfo, addArch: addArch, acceptBoardArch: acceptBoardArch, telem: telem, b64Encode: b64Encode, b64DecodeInto: b64DecodeInto, frameHeader: frameHeader, concat: concat, varintInt32: varintInt32, PLAYBACK: PLAYBACK, patchPlayback: patchPlayback, patchPlaybackRequest: patchPlaybackRequest, pbRoutes: pbRoutes, pbTelAt: pbTelAt, setPbTrace: function (t) { pbTrace = t; }, patchList: patchList, acceptSites: acceptSites, listSig: listSig, mergeRoutes: mergeRoutes, applyRoutes: applyRoutes, routesAdd: routesAdd, applyAirport: applyAirport, applyBoardPage: applyBoardPage, applyStats: applyStats, mergeFlights: mergeFlights, apData: apData, telAt: telAt, noteTelem: noteTelem, pbTraceOf: function () { return pbTrace; }, logoOf: logoOf, archDetail: archDetail, tsOf: tsOf, noteAirportJson: noteAirportJson, rwyOf: rwyOf, rwyPanel: rwyPanel, panelTick: panelTick, panelData: panelData, promoSlots: promoSlots, acceptAirportPanel: acceptAirportPanel, unlockRunways: unlockRunways, mvRows: mvRows, mvKept: mvKept, dayOf: dayOf, pbPanelTick: pbPanelTick, logoFix: logoFix, liveEntries: liveEntries, pbPos: pbPos, unlockFeed: unlockFeed, derivedVs: derivedVs, altHist: altHist, acceptAir: acceptAir, airCache: airCache, flushAir: flushAir, airWant: function () { return airWant; }, lastPos: lastPos, resolved: resolved, stats: stats, pbFind: pbFind, inBar: inBar, pbBlk: pbBlk, cardInfo: cardInfo, boardRowsSeen: boardRowsSeen, archById: archById, placeBoard: placeBoard, stopBoardHold: stopBoardHold, needBoardArch: needBoardArch, mx: mx, mxPatchCore: mxPatchCore, mxAuth: mxAuth, mxNatList: mxNatList, mxTrackOk: mxTrackOk, stripRestriction: stripRestriction, mxBmMerge: mxBmMerge, mxBmItem: mxBmItem, mxMonTile: mxMonTile, mxMonOr: mxMonOr, mxPinVer: mxPinVer, mxAirportHistory: mxAirportHistory, mxHistItems: mxHistItems, mxTrackFile: mxTrackFile, mxDataTick: mxDataTick, mxPbProps: mxPbProps, mxPbShow: mxPbShow, mxPbStandIn: mxPbStandIn, mxPbReadAt: mxPbReadAt, mxPbStand: mxPbStand, mxBoardRwy: mxBoardRwy, reqIdOf: reqIdOf, mxPbOpen: mxPbOpen, mxPbTake: mxPbTake, setNav: function (f) { mxNav = f; }, mxPbAway: mxPbAway, mxLegacyPbJson: mxLegacyPbJson, mxLegacyPb: mxLegacyPb, mxPbFlags: mxPbFlags, mxPbSynId: mxPbSynId, mxPbParam: mxPbParam, setPbWanted: function (v) { mxPbWanted = v; }, mxPlans: function () { return mxPlans; }, mxLiveRunways: mxLiveRunways, mxRwy: mxRwy, mxSetApply: mxSetApply, mxSetNote: mxSetNote, mxSetKept: mxSetKept, mxLastClicked: mxLastClicked, mxLcList: mxLcList, onLcClick: onLcClick, mxLcFill: mxLcFill, cardRwy: cardRwy, naEndsFill: naEndsFill, onEndsGot: onEndsGot, naEnds: naEnds, boardWant: boardWant, mxLegacyImages: mxLegacyImages, rwyInUse: rwyInUse, windOfText: windOfText, mxRwyAirport: mxRwyAirport, mxRwyByHex: mxRwyByHex, mxRowHex: mxRowHex, mxDataEnds: mxDataEnds, rwyUsePanel: rwyUsePanel, apWxPanel: apWxPanel, apWxData: apWxData, apWxOf: apWxOf, mxApWxAdd: mxApWxAdd, vsNoLock: vsNoLock, statsUsage: statsUsage, statsMoves: statsMoves, apDataOf: apDataOf, acceptOa: acceptOa, oaAirportJson: oaAirportJson, oaMap: oaMap, oaRefs: fr24Refs, setOaBase: function (b) { oaBase = b; oaShown = 'x'; }, oaStoreRow: oaStoreRow, setViewBox: function (b) { viewBox = b; }, oaView: oaView, sunTimes: sunTimes, tzText: tzText, panelCodeFields: panelCodeFields, oaLinkPressed: oaLinkPressed, oaRefHref: oaRefHref, acceptOaOne: acceptOaOne, oaLost: function () { return oaLost; }, acceptOaFrom: acceptOaFrom, oaCodeLine: oaCodeLine, noteFr24Codes: noteFr24Codes, oaDupe: oaDupe, dirTick: dirTick, acceptOaDir: acceptOaDir, searchMerge: searchMerge, apSearchMerge: apSearchMerge, oaMatchRows: oaMatchRows, oaOneGet: oaOneGet, oaFillTables: oaFillTables, refOf: refOf, fieldShortName: fieldShortName, closestMerge: closestMerge, heliText: heliText, oaFast: function () { return oaFast; }, setOaNav: function (f) { oaNav = f; }, oaWantNow: function () { return oaWant; }, oaApi: oaApi, oaPageReq: oaPageReq, oaPageOf: oaPageOf, acMerge: acMerge, acStrip: acStrip, acMergeAdd: acMergeAdd, acSig: acSig, acDirFastPage: acDirFastPage, dirFastPage: dirFastPage, dirApply: dirApply, dirKeyOf: dirKeyOf, veilOn: veilOn, veilOff: veilOff, mxBmOaWx: mxBmOaWx, apWxFr24: apWxFr24, bmCodesTick: bmCodesTick, oaIataMode: oaIataMode, acPageReq: acPageReq, acPageOf: acPageOf, acPaginator: acPaginator, acTick: acTick, acceptAcDir: acceptAcDir, acceptAcPage: acceptAcPage, acAskPage: acAskPage, acLinkPressed: acLinkPressed, acceptAcFrom: acceptAcFrom, setAcNav: function (f) { acNav = f; }, acAddGet: acAddGet, acRefGet: acRefGet, statsUnlock: statsUnlock, onApWxGot: onApWxGot, mxStat: function () { return mx; }, mxTracksPac: mxTracksPac, mxPacParse: mxPacParse, mxPacots: mxPacots, acLegDir: acLegDir, acLegPage: acLegPage, acLegTick: acLegTick, acMaker: acMaker, acMakers: acMakers, patchListFor: patchList, listRowsFor: listRowsFor, listApCompact: listApCompact, listUnknown: listUnknown, setPac: function (o) { mxPac = { at: Date.now(), o: o }; }, rwyUseData: rwyUseData, rwyUseWant: rwyUseWant, cardRwyFill: cardRwyFill, rwyUseKept: rwyUseKept, mxLcTick: mxLcTick, mxBmMax: mxBmMax, mxNatParse: mxNatParse, mxAirsigList: mxAirsigList, mxStations: mxStations, mxLightning: mxLightning, mxLx: mxLx, mxFetch: mxFetch, mxWxText: mxWxText, mxWxKind: mxWxKind, mxCsv: mxCsv, patchLiveFeedRequest: patchLiveFeedRequest, mxCats: mxCats, mxOp: mxOp, mxLevels: mxLevels, mxNearest: mxNearest, MX_ICE: MX_ICE, MX_TURB: MX_TURB, mxWafsUrl: mxWafsUrl, routes: routes, setCurFollow: function (id) { curFollowId = id; } }); } catch (e) { /* ignore */ }
     post('ready', { oaWant: oaWant, stats: stats, feedReady: false, v: BRIDGE_V });
   }
 
@@ -10730,7 +10891,7 @@
   // ------------------------------------------------------------------------------------------------------------
   // PART 2 â€” RESOLVER, ROUTE ENGINE, ENRICHMENT, PANEL (runs in the userscript context)
   // ------------------------------------------------------------------------------------------------------------
-  const VERSION = '1.4.3';
+  const VERSION = '1.4.4';
   // The switches of the LADD Unblock window (FR24's bottom bar): in localStorage, so both this script and the page-world
   // part read them synchronously at document start; the page part is told of a change at once ('opts')
   const OPT_KEY = 'tweeks.fr24.ladd.opts1';
@@ -12989,6 +13150,49 @@
     for (const k of Object.keys(m)) if (!/^[A-Za-z0-9-]{1,16}$/.test(m[k])) delete m[k];
     const p = tr.pts.slice(0, 20000).map(x => [x.t, Math.round(x.lat * 1e5) / 1e5, Math.round(x.lon * 1e5) / 1e5, fin(x.alt) ? x.alt : null, fin(x.gs) ? x.gs : null, fin(x.trk) ? x.trk : null, x.gnd ? 1 : 0]);
     monPost('/fr24track', { v: 1, fid, m, p }).catch(() => { fr24TrackSent.delete(fid); });
+  }
+  // ---- (1.4.4) FR24's live trail of a flight - every point its map draws (page.js trailFull) ----------------------------
+  // From FR24's follow stream: the flight open on its map, and one the player opens of the last day (asked through the
+  // page). The player draws it; the monitor keeps it (it takes it where its own positions of the flight agree) - again as
+  // it grows (twenty points, five minutes on) and once it is down; 90 an hour from here at most (the monitor takes 120
+  // an hour from one address).
+  const fr24Full = new Map();     // FR24's id (number) -> { pts, m, gnd, at }
+  const fullWait = new Map(); let fullSeq = 0;
+  function onTrailFull(d) {
+    const id = Number(d && d.id) || 0, raw = Array.isArray(d && d.pts) ? d.pts : [];
+    const pts = raw.filter(p => p && fin(p.t) && fin(p.lat) && fin(p.lon) && Math.abs(p.lat) <= 90 && Math.abs(p.lon) <= 180).map(p => ({ t: p.t, lat: p.lat, lon: p.lon, alt: fin(p.alt) && p.alt > 0 ? p.alt : 0, gnd: !(fin(p.alt) && p.alt > 0), gs: fin(p.gs) ? p.gs : null, trk: fin(p.trk) ? p.trk : null }));
+    if (id > 0 && pts.length >= 2) {
+      const prev = fr24Full.get(id), by = new Map();
+      for (const p of (prev ? prev.pts : []).concat(pts)) by.set(p.t, p);
+      const m = Object.assign({}, prev ? prev.m : {}); for (const k of ['hex', 'reg', 'cs', 'type']) { const v = clean((d.m || {})[k] || ''); if (/^[A-Za-z0-9-]{1,16}$/.test(v)) m[k] = k === 'hex' ? v.toLowerCase() : v.toUpperCase(); }
+      fr24Full.delete(id); fr24Full.set(id, { pts: [...by.values()].sort((a, b) => a.t - b.t), m, gnd: !!d.gnd, at: now() });
+      while (fr24Full.size > 40) fr24Full.delete(fr24Full.keys().next().value);
+      fr24LiveSend(id);
+    }
+    const key = d && typeof d.key === 'string' ? d.key : '', f = key ? fullWait.get(key) : null;
+    if (typeof f === 'function') f();
+  }
+  const liveSent = new Map(); let liveSentAt = [];
+  function fr24LiveSend(id) {
+    const e = fr24Full.get(id); if (!e || e.pts.length < 2 || !monUp()) return;
+    const fid = id.toString(16), o = liveSent.get(fid), nowMs = now(), last = e.pts[e.pts.length - 1], ended = e.gnd || nowS() - last.t > 1200;
+    if (o && !(ended && !o.ended) && (nowMs - o.at < 300000 || e.pts.length - o.n < 20)) return;
+    liveSentAt = liveSentAt.filter(t => nowMs - t < 3600e3); if (liveSentAt.length >= 90) return;
+    liveSentAt.push(nowMs); liveSent.set(fid, { n: e.pts.length, at: nowMs, ended }); if (liveSent.size > 500) liveSent.delete(liveSent.keys().next().value);
+    const p = e.pts.slice(-20000).map(x => [x.t, Math.round(x.lat * 1e5) / 1e5, Math.round(x.lon * 1e5) / 1e5, fin(x.alt) ? x.alt : null, fin(x.gs) ? x.gs : null, fin(x.trk) ? x.trk : null, 0]);
+    monPost('/fr24track', { v: 1, fid, m: Object.assign({}, e.m), p }).catch(() => { liveSent.delete(fid); });
+  }
+  // (a flight's live trail: the one here if it is fresh or the flight is down, else asked of FR24 through the page -
+  // whatever there is after ms)
+  function fr24LiveTrail(fid, ms) {
+    const id = parseInt(String(fid || ''), 16); if (!(id > 0) || id > 0xffffffff) return Promise.resolve(null);
+    const have = fr24Full.get(id);
+    if (have && (have.gnd || now() - have.at < 120000)) return Promise.resolve(have);
+    return new Promise(res => {
+      const key = 'l' + (++fullSeq), done = () => { clearTimeout(t); fullWait.delete(key); res(fr24Full.get(id) || null); }, t = setTimeout(done, ms || 6000);
+      fullWait.set(key, done);
+      postToPage('needTrail', { id, key });
+    });
   }
   let osmCache = null, osmSaveT = 0; const osmWaiters = new Map();
   const osmKey = (lat, lon) => lat.toFixed(3) + ',' + lon.toFixed(3);
@@ -17569,9 +17773,9 @@ div:has(>[data-testid="floating-button-wrapper__upgrade"]:only-child){display:no
   // one row, exactly as FR24 renders its own (responsive block for phones + the desktop cells)
   function logRowHtml(o) {
     const { t0, tz, tzTo, flight, dur, stdTs, atdTs, staTs, color, statusPrefix, statusTs, statusText, from, to, btn } = o;
-    const estT = o.estTitle ? ` title="${esc(o.estTitle)}"` : '';
+    const estT = o.estTitle ? ` title="${esc(o.estTitle)}"` : '', scT = o.schedTitle ? ` title="${esc(o.schedTitle)}"` : '';
     const td = (ts, off) => `data-timestamp="${ts || ''}" data-offset="${ts ? off : ''}"`;
-    return `<tr class=" data-row tl-adsb-row${o.cls ? ' ' + o.cls : ''}" data-timestamp="${t0}"><td class="visible-xs visible-sm"><div class="row table-row-responsive"><div class="col-xs-3"><div class="row"><i class="fa fa-plane"></i> ${o.flightMob || flight} </div><div class="row" data-offset="${tz}" data-timestamp="${t0}" data-time-format="DD MMM YYYY" data-prefix="&lt;i class=&quot;fa fa-calendar&quot;&gt;&lt;/i&gt; "><i class="fa fa-calendar"></i> ${fmtLocal(t0, tz, true)}</div><div class="row"><i class="fa fa-clock-o"></i> ${dur} </div><div class="row" ${td(statusTs, tzTo)} data-prefix="${esc(statusPrefix)}">${esc(statusText)}</div></div><div class="col-xs-1 col-state"><div class="state-block ${color}"></div></div><div class="col-xs-8"><div class="row"><div class="col-xs-4"><p><label>STD</label> <span class="details" ${td(stdTs, tz)}>${stdTs ? fmtLocal(stdTs, tz) : ' — '}</span></p></div><div class="col-xs-4"><p><label>ATD</label> <span class="details" ${td(atdTs, tz)}>${atdTs ? fmtLocal(atdTs, tz) : ' — '}</span></p></div><div class="col-xs-4"><p><label>STA</label> <span class="details" ${td(staTs, tzTo)}>${staTs ? fmtLocal(staTs, tzTo) : ' — '}</span> </p></div></div><p><label>FROM</label> <span class="details">${from.mob}</span></p><p><label>TO</label> <span class="details">${to.mob}</span></p></div></div></td><td class="w40 hidden-xs hidden-sm">&nbsp;</td><td class="hidden-xs hidden-sm" data-offset="${tz}" data-timestamp="${t0}" data-time-format="DD MMM YYYY">${fmtLocal(t0, tz, true)}</td> <td title="${from.title}" class="text-center-sm hidden-xs hidden-sm">${from.desk}</td> <td title="${to.title}" class="text-center-sm hidden-xs hidden-sm">${to.desk}</td> <td class="hidden-xs hidden-sm"> ${flight} </td><td class="hidden-xs hidden-sm">${dur}</td><td class="hidden-xs hidden-sm" ${td(stdTs, tz)}>${stdTs ? fmtLocal(stdTs, tz) : ' — '}</td><td class="hidden-xs hidden-sm" ${td(atdTs, tz)}${o.atdEst ? estT : ''}>${atdTs ? (o.atdEst ? '~' : '') + fmtLocal(atdTs, tz) : ' — '}</td> <td class="hidden-xs hidden-sm" ${td(staTs, tzTo)}>${staTs ? fmtLocal(staTs, tzTo) : ' — '}</td> <td class="hidden-xs hidden-sm"><div class="state-block ${color}"></div></td><td class="hidden-xs hidden-sm" data-prefix="${esc(statusPrefix)}" ${td(statusTs, tzTo)}${o.onEst ? estT : ''}>${esc(statusText)}</td><td class="text-right hidden-xs hidden-sm"> ${btn} </td><td class="w40 hidden-xs hidden-sm">&nbsp;</td></tr>`;
+    return `<tr class=" data-row tl-adsb-row${o.cls ? ' ' + o.cls : ''}" data-timestamp="${t0}"><td class="visible-xs visible-sm"><div class="row table-row-responsive"><div class="col-xs-3"><div class="row"><i class="fa fa-plane"></i> ${o.flightMob || flight} </div><div class="row" data-offset="${tz}" data-timestamp="${t0}" data-time-format="DD MMM YYYY" data-prefix="&lt;i class=&quot;fa fa-calendar&quot;&gt;&lt;/i&gt; "><i class="fa fa-calendar"></i> ${fmtLocal(t0, tz, true)}</div><div class="row"><i class="fa fa-clock-o"></i> ${dur} </div><div class="row" ${td(statusTs, tzTo)} data-prefix="${esc(statusPrefix)}">${esc(statusText)}</div></div><div class="col-xs-1 col-state"><div class="state-block ${color}"></div></div><div class="col-xs-8"><div class="row"><div class="col-xs-4"><p><label>STD</label> <span class="details" ${td(stdTs, tz)}${stdTs ? scT : ''}>${stdTs ? fmtLocal(stdTs, tz) : ' — '}</span></p></div><div class="col-xs-4"><p><label>ATD</label> <span class="details" ${td(atdTs, tz)}>${atdTs ? fmtLocal(atdTs, tz) : ' — '}</span></p></div><div class="col-xs-4"><p><label>STA</label> <span class="details" ${td(staTs, tzTo)}${staTs ? scT : ''}>${staTs ? fmtLocal(staTs, tzTo) : ' — '}</span> </p></div></div><p><label>FROM</label> <span class="details">${from.mob}</span></p><p><label>TO</label> <span class="details">${to.mob}</span></p></div></div></td><td class="w40 hidden-xs hidden-sm">&nbsp;</td><td class="hidden-xs hidden-sm" data-offset="${tz}" data-timestamp="${t0}" data-time-format="DD MMM YYYY">${fmtLocal(t0, tz, true)}</td> <td title="${from.title}" class="text-center-sm hidden-xs hidden-sm">${from.desk}</td> <td title="${to.title}" class="text-center-sm hidden-xs hidden-sm">${to.desk}</td> <td class="hidden-xs hidden-sm"> ${flight} </td><td class="hidden-xs hidden-sm">${dur}</td><td class="hidden-xs hidden-sm" ${td(stdTs, tz)}${stdTs ? scT : ''}>${stdTs ? fmtLocal(stdTs, tz) : ' — '}</td><td class="hidden-xs hidden-sm" ${td(atdTs, tz)}${o.atdEst ? estT : ''}>${atdTs ? (o.atdEst ? '~' : '') + fmtLocal(atdTs, tz) : ' — '}</td> <td class="hidden-xs hidden-sm" ${td(staTs, tzTo)}${staTs ? scT : ''}>${staTs ? fmtLocal(staTs, tzTo) : ' — '}</td> <td class="hidden-xs hidden-sm"><div class="state-block ${color}"></div></td><td class="hidden-xs hidden-sm" data-prefix="${esc(statusPrefix)}" ${td(statusTs, tzTo)}${o.onEst ? estT : ''}>${esc(statusText)}</td><td class="text-right hidden-xs hidden-sm"> ${btn} </td><td class="w40 hidden-xs hidden-sm">&nbsp;</td></tr>`;
   }
   // (1.2.4) a leg's Play: FR24's own button, as its own rows have it - FR24's page script plays the flight in place, in the
   // page's own player (map, slider, figures, graph), asking FR24 for it: page.js answers with its track as kept (06-pbpage).
@@ -17602,7 +17806,7 @@ div:has(>[data-testid="floating-button-wrapper__upgrade"]:only-child){display:no
     // (1.4.3: FR24's scheduled times of it, kept by the monitor - the leg's own (a flight number's rows), else its number's)
     const sc = l.std || l.sta ? { std: l.std || 0, sta: l.sta || 0 } : schedOfLeg(l, l.fn || fn);
     return logRowHtml({ t0: l.tStart, tz, tzTo, flight: ac ? acDesk || '—' : fnDesk || (cs ? `(${esc(cs)})` : '—'), flightMob: ac ? acMob || '—' : '', dur: (flown ? (onEst || offEst ? '~' : '') + durStr(flown) : '—') + (l.laps > 1 ? ` · ${l.laps} laps` : ''),
-      stdTs: (sc && sc.std) || 0, atdTs: tOff, staTs: (sc && sc.sta) || 0, color: landed ? 'green' : 'gray', atdEst: offEst, onEst, estTitle: 'reckoned from the nearest position heard (no receiver heard this part)',
+      stdTs: (sc && sc.std) || 0, atdTs: tOff, staTs: (sc && sc.sta) || 0, schedTitle: sc && sc.inferred ? `From ${l.fn || fn}'s timetable on Flightradar24 this season (LADD unblocker)` : '', color: landed ? 'green' : 'gray', atdEst: offEst, onEst, estTitle: 'reckoned from the nearest position heard (no receiver heard this part)',
       statusPrefix: landed && tOn ? (onEst ? 'Landed ~' : 'Landed ') : '', statusTs: tOn || 0, statusText: landed ? (tOn ? `Landed ${onEst ? '~' : ''}${fmtLocal(tOn, tzTo)}` : 'Landed · time unknown') : (l.ended ? 'Landed (airport unknown)' : 'Unknown'),
       from: siteFrom ? SITE_CELLS : apCells(from, l.from && l.from.conf), to: siteTo ? SITE_CELLS : apCells(to, l.to && l.to.conf),
       btn: playCellHtml(l, hex, ac && ac.reg ? ac.reg : reg, flown) });
@@ -17772,28 +17976,13 @@ div:has(>[data-testid="floating-button-wrapper__upgrade"]:only-child){display:no
     const ts = d && fin(+d.ts) && +d.ts > 1e9 ? Math.round(+d.ts) : 0;
     if (!/^[0-9a-f]{1,12}$/.test(fid) && !PB_SYN.test(fid)) { postToPage('trackFileGot', { rid, ok: false }); return; }
     let pts = [], cs = '', desc = '';
-    if (!PB_SYN.test(fid)) try {
-      const j = await fr24PbJson(fid, ts || nowS(), { priority: true, timeout: 20000 });
-      try { fr24TrackSend(fid, fr24PbParse(j)); } catch (e) { /* not sent */ }
-      const fl = j && j.result && j.result.response && j.result.response.data && j.result.response.data.flight, tr = fl && fl.track;
-      for (const p of Array.isArray(tr) ? tr : []) {
-        if (!p || !fin(p.latitude) || !fin(p.longitude) || !fin(p.timestamp)) continue;
-        pts.push({ t: p.timestamp, lat: p.latitude, lon: p.longitude, alt: p.altitude && fin(p.altitude.feet) ? p.altitude.feet : null, gs: p.speed && fin(p.speed.kts) ? p.speed.kts : null, trk: fin(p.heading) ? p.heading : null });
-      }
-      const idn = fl && fl.identification; cs = clean((idn && (idn.callsign || (idn.number && idn.number.default))) || '');
-      if (pts.length) desc = 'Track from Flightradar24.';
-    } catch (e) { /* FR24's track not there: the monitor's */ }
-    if (!pts.length && !PB_SYN.test(fid) && await monReady()) {
-      try {
-        const j = await monGet('/fr24raw?f=' + fid + (ts ? '&t=' + ts : ''), { timeout: 20000 }), C = (j && j.cols) || [], at = k => C.indexOf(k);
-        for (const r of Array.isArray(j && j.p) ? j.p : []) {
-          if (!Array.isArray(r) || !fin(r[0]) || !fin(r[1]) || !fin(r[2])) continue;
-          const alt = r[at('alt')];
-          pts.push({ t: r[0], lat: r[1], lon: r[2], alt: fin(alt) ? alt : null, gnd: r[at('gnd')] === 1, gs: fin(r[at('gs')]) ? r[at('gs')] : null, trk: fin(r[at('trk')]) ? r[at('trk')] : null });
-        }
-        if (!cs && j && j.m) cs = clean(j.m.cs || j.m.reg || '');
-        if (pts.length) desc = 'Track from Flightradar24 as kept by the LADD unblocker\'s monitor (with public ADS-B where a browser added it).';
-      } catch (e) { /* none kept */ }
+    // (1.4.4: FR24's track wherever it is - the monitor's, FR24's live trail, FR24's playback - asked at once: 06-pbpage
+    // pbFr24Track; 1.4.3 asked FR24, up to 20 s, then the monitor, up to 20 s more)
+    if (!PB_SYN.test(fid)) {
+      const tk = await pbFr24Track(fid, ts).catch(() => ({ pts: [], m: {} }));
+      pts = (tk.pts || []).map(p => ({ t: p.t, lat: p.lat, lon: p.lon, alt: p.gnd ? 0 : fin(p.alt) ? p.alt : null, gnd: !!p.gnd, gs: fin(p.gs) ? p.gs : null, trk: fin(p.trk) ? p.trk : null }));
+      const m = tk.m || {}; cs = clean(m.cs || m.fn || m.reg || '');
+      if (pts.length) desc = tk.fl || (tk.whole && !tk.sp) ? 'Track from Flightradar24.' : 'Track from Flightradar24 as kept by the LADD unblocker\'s monitor (with public ADS-B where a browser added it).';
     }
     // (a flight FR24 and the monitor have no track of - one of a log rebuilt here: its public ADS-B record, as its playback
     // page has it - 06-pbpage)
@@ -18326,10 +18515,21 @@ div:has(>[data-testid="floating-button-wrapper__upgrade"]:only-child){display:no
         if (nm && sp && (sp.dataset.tlVal || /^private owner$/i.test(clean(sp.textContent)))) setField('AIRLINE', nm, 'Registered owner / operator (LADD unblocker)', true);
       }
       const sh = document.querySelector('.section-header'), right = sh && sh.children[1] && sh.children[1].querySelector('.row');
-      const photos = (hx.photos || []).slice(0, 2);
+      // (1.4.4: three - the phone layout (06-phone) shows three, as FR24's own pages for a phone; the old page two side
+      // by side, the third not shown there)
+      const photos = (hx.photos || []).slice(0, 3);
       if (right && photos.length && (right.dataset.tlPhotos || '') !== photos.map(p => p.large).join('|') && !right.querySelector('.cnt-picture:not(.tl-ac-photo)')) {
-        right.innerHTML = photos.map(cleanPhoto).map(p => `<div class="col-xs-6 n-p cnt-picture tl-ac-photo"><span class="label">${p.credit ? '© ' + esc(p.credit) + ' | ' : ''}${esc(p.source || '')} </span><a href="${esc(p.link || p.large)}" target="_blank" rel="noopener noreferrer"><img alt="A picture of ${esc(reg)}" class="img-responsive" referrerpolicy="no-referrer" src="${esc(p.large || p.medium)}" title="Open this aircraft picture in new window"></a></div>`).join(' ');
+        right.innerHTML = photos.map(cleanPhoto).map((p, i) => `<div class="col-xs-6 n-p cnt-picture tl-ac-photo${i > 1 ? ' tl-pic3" style="display:none' : ''}"><span class="label">${p.credit ? '© ' + esc(p.credit) + ' | ' : ''}${esc(p.source || '')} </span><a href="${esc(p.link || p.large)}" target="_blank" rel="noopener noreferrer"><img alt="A picture of ${esc(reg)}" class="img-responsive" referrerpolicy="no-referrer" src="${esc(p.large || p.medium)}" title="Open this aircraft picture in new window"></a></div>`).join(' ');
         right.dataset.tlPhotos = photos.map(p => p.large).join('|');
+      } else if (right && photos.length && right.querySelector('.cnt-picture:not(.tl-ac-photo)')) {
+        // (FR24's own pictures, fewer than three: the next of this script's that is not one of them, the third)
+        // (one of FR24's own at another size not taken for another: told apart by its page (JetPhotos' photo number) too)
+        const have = [...right.querySelectorAll('.cnt-picture img')].map(i => i.getAttribute('src') || ''), shown = right.querySelectorAll('.cnt-picture').length;
+        const num = u => (/\/photo\/(\d+)/.exec(String(u || '')) || [])[1] || '', links = [...right.querySelectorAll('.cnt-picture a')].map(a => num(a.getAttribute('href'))).filter(Boolean);
+        const more = photos.map(cleanPhoto).find(p => p.large && !have.some(h => h === p.large || h === p.medium || (p.id && h.includes(String(p.id)))) && !(num(p.link) && links.includes(num(p.link))));
+        if (shown < 3 && more && !right.querySelector('.tl-ac-photo')) {
+          right.insertAdjacentHTML('beforeend', `<div class="col-xs-6 n-p cnt-picture tl-ac-photo tl-pic3" style="display:none"><span class="label">${more.credit ? '© ' + esc(more.credit) + ' | ' : ''}${esc(more.source || '')} </span><a href="${esc(more.link || more.large)}" target="_blank" rel="noopener noreferrer"><img alt="" class="img-responsive" src="${esc(more.large)}"></a></div>`);
+        }
       }
     } catch (e) { log('aircraft header', e); }
   }
@@ -19738,7 +19938,17 @@ div:has(>[data-testid="floating-button-wrapper__upgrade"]:only-child){display:no
 #cnt-data-map .tl-cl-attr{position:absolute;right:0;bottom:0;z-index:3;background:rgba(245,245,245,.7);color:#444;font:10px Roboto,Arial,sans-serif;line-height:14px;padding:0 6px;white-space:nowrap}
 #fr24_ViewsToolbar #fr24_SettingsDropdown{display:none}#fr24_ViewsToolbar #fr24_SettingsMenu.open #fr24_SettingsDropdown{display:block}
 #fr24_mapType .dropdown-menu{display:none}#fr24_mapType.open .dropdown-menu{display:block}
-#cnt-chart svg{display:block;width:100%;height:100%}
+#cnt-chart .tl-cl-graph{background:#393939;padding:8px;height:192px;box-sizing:border-box;font-family:"Open Sans",sans-serif;margin-top:10px}
+#cnt-chart .tl-cl-legend{position:relative;display:flex;align-items:center;justify-content:center;font-size:12px;line-height:16px;font-weight:600;text-transform:uppercase;color:#fff}
+#cnt-chart .tl-cl-legend>div{display:flex;justify-content:space-around;width:100%}
+#cnt-chart .tl-cl-sq{position:relative;width:33.333%;padding-left:14px;box-sizing:border-box}#cnt-chart .tl-cl-sq:first-child{margin-left:24px}
+#cnt-chart .tl-cl-sq:before{content:"";position:absolute;left:0;top:3px;width:10px;height:10px}
+#cnt-chart .tl-cl-sq.alt:before{background:#64bef1}#cnt-chart .tl-cl-sq.gs:before{background:#f8c023}
+#cnt-chart .tl-cl-hc{position:relative;overflow:hidden;height:160px;user-select:none;font-family:"Open Sans",sans-serif;font-size:10px}
+#cnt-chart .tl-cl-hc svg{display:block}
+#cnt-chart .tl-cl-gtip{position:absolute;pointer-events:none;background:#fff;border-radius:3px;padding:8px;font-size:14px;line-height:1.25;color:#333;white-space:nowrap;display:none;z-index:2}
+#cnt-chart .tl-cl-gtip .h{display:inline-block;margin-bottom:6px;font-size:14px;color:#393939}
+#cnt-chart .tl-cl-gtip .k{font-size:14px;text-transform:uppercase}#cnt-chart .tl-cl-gtip .v{font-size:16px}
 #tl-cl-sprite{position:absolute;width:0;height:0;overflow:hidden}`;
   // (the icons the old pages drew from their own picture set - not served any more: drawn here, plain shapes of the same
   // size in the same places; FR24's own logo taken from its header on this page)
@@ -19816,8 +20026,9 @@ div:has(>[data-testid="floating-button-wrapper__upgrade"]:only-child){display:no
   function clPhotosHtml(photos, reg, model, alName) {
     const alt = `A picture of ${String(reg || '').replace(/-/g, '')} - ${String(model || '').replace(/-/g, '')}${alName ? ' - ' + alName : ''}`;
     // (1.4.3: in the app, a third - FR24's own pages for a phone show three, one after another: the phone layout's
-    // (06-phone) pictures; the old page's own two side by side, the third not shown there)
-    return (photos || []).slice(0, clInApp() ? 3 : 2).map((p, i) => `<div class="col-xs-6 n-p cnt-picture${i > 1 ? ' tl-pic3" style="display:none' : ''}"><span class="label">© ${esc(p.copyright || '')} | Jetphotos</span><a href="${esc(p.link || p.url || '#')}" target="_blank"><img alt="${esc(alt)}" class="img-responsive" src="${esc(p.url || '')}" title="Open this aircraft picture in new window"></a></div>`).join('');
+    // (06-phone) pictures; the old page's own two side by side, the third not shown there. 1.4.4: on a phone's browser
+    // too - the phone layout is drawn there as well)
+    return (photos || []).slice(0, 3).map((p, i) => `<div class="col-xs-6 n-p cnt-picture${i > 1 ? ' tl-pic3" style="display:none' : ''}"><span class="label">© ${esc(p.copyright || '')} | Jetphotos</span><a href="${esc(p.link || p.url || '#')}" target="_blank"><img alt="${esc(alt)}" class="img-responsive" src="${esc(p.url || '')}" title="Open this aircraft picture in new window"></a></div>`).join('');
   }
   // (the old playback panel - its ids, labels and rows as FR24's: this script's figures go where they went; the
   // padlocked ones as the free pages had them, filled at once from public ADS-B - fillPlaybackData)
@@ -20028,13 +20239,27 @@ div:has(>[data-testid="floating-button-wrapper__upgrade"]:only-child){display:no
     if (d.accessToken == null) over(kept('settings'));
     over(kept('tl.mx.settings'));
     const map = s.map || {}, misc = s.misc || {}, u = s.units || {}, b = Number(map.brightness);
+    // (1.4.4: the opacity this script's sliders give FR24's ATC boundaries and charts - page.js mxOpCss)
+    const ops = kept('tl.mx.opacity') || {}, op = k => { const v = Number(ops[k]); return Number.isFinite(v) && v >= 5 && v <= 100 ? Math.round(v) : 100; };
     return {
       style: CL_LAYERS[map.style] ? map.style : 'hybrid', brightness: Number.isFinite(b) ? Math.max(0, Math.min(100, b)) : 100,
       night: map.dayNightLine === true, tip: misc.showTrailTooltip !== false,
-      alt: u.altitude === 'm' ? 'm' : 'ft', spd: CL_SPEEDS.includes(u.aircraftSpeed) ? u.aircraftSpeed : 'kt'
+      alt: u.altitude === 'm' ? 'm' : 'ft', spd: CL_SPEEDS.includes(u.aircraftSpeed) ? u.aircraftSpeed : 'kt',
+      // (1.4.4) the main map's ATC boundaries, aeronautical charts and oceanic tracks
+      atc: ['red', 'green', 'blue'].includes(map.atc) ? map.atc : 'none', navdata: ['high_altitude', 'low_altitude', 'navaid'].includes(map.navdata) ? map.navdata : 'none',
+      oceanic: map.oceanicTracks === true, atcOp: op('atc'), chartsOp: op('charts')
     };
   }
   function clMapType() { return pl.type && CL_LAYERS[pl.type] ? pl.type : clMainSet().style; }
+  // (the main map's ATC boundaries and charts as tile layers of FR24's own server: [{ u, op }])
+  function clFr24Overlays() {
+    const ms = clMainSet(), out = [], tile = (window.devicePixelRatio || 1) > 1 ? 'tile@2x.png' : 'tile.png';
+    const nav = { high_altitude: 'navdata_ha', low_altitude: 'navdata_la', navaid: 'navaid' }[ms.navdata];
+    const atc = ms.atc === 'none' ? '' : ms.atc === 'green' ? 'atc_boundaries_green' : ms.atc === 'blue' ? 'atc_boundaries_blue' : 'atc_boundaries';
+    if (nav) out.push({ u: `https://tiles.flightradar24.com/${nav}/{z}/{x}/{y}/${tile}`, op: ms.chartsOp / 100 });
+    if (atc) out.push({ u: `https://tiles.flightradar24.com/${atc}/{z}/{x}/{y}/${tile}`, op: ms.atcOp / 100 });
+    return out;
+  }
   const clWX = (lon, z) => (lon + 180) / 360 * 256 * Math.pow(2, z);
   const clWY = (lat, z) => { const s = Math.sin(Math.max(-85, Math.min(85, lat)) * Math.PI / 180); return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * 256 * Math.pow(2, z); };
   const clLon = (x, z) => x / (256 * Math.pow(2, z)) * 360 - 180;
@@ -20045,14 +20270,16 @@ div:has(>[data-testid="floating-button-wrapper__upgrade"]:only-child){display:no
     m.size = () => ({ w: el.clientWidth || 800, h: el.clientHeight || 500 });
     m.px = (lat, lon) => { const { w, h } = m.size(); return { x: clWX(lon, m.z) - clWX(m.lon, m.z) + w / 2, y: clWY(lat, m.z) - clWY(m.lat, m.z) + h / 2 }; };
     m.render = () => {
-      const { w, h } = m.size(), cx = clWX(m.lon, m.z), cy = clWY(m.lat, m.z), n = Math.pow(2, m.z), x0 = cx - w / 2, y0 = cy - h / 2, want = new Set(), layers = CL_LAYERS[m.type] || CL_LAYERS.hybrid;
+      const { w, h } = m.size(), cx = clWX(m.lon, m.z), cy = clWY(m.lat, m.z), n = Math.pow(2, m.z), x0 = cx - w / 2, y0 = cy - h / 2, want = new Set();
+      // (1.4.4: FR24's ATC boundaries and charts over them, as the main map has them - their own pictures, faded as there)
+      const layers = (CL_LAYERS[m.type] || CL_LAYERS.hybrid).map(u => ({ u, op: 1 })).concat(clFr24Overlays());
       for (let ty = Math.floor(y0 / 256); ty <= Math.floor((y0 + h) / 256); ty++) {
         if (ty < 0 || ty >= n) continue;
         for (let tx = Math.floor(x0 / 256); tx <= Math.floor((x0 + w) / 256); tx++) {
           const wx = ((tx % n) + n) % n;
-          layers.forEach((u, li) => {
-            const k = `${m.type}/${m.z}/${tx}/${ty}/${li}`; want.add(k);
-            let img = have.get(k); if (!img) { img = document.createElement('img'); img.alt = ''; img.draggable = false; img.src = u.replace('{z}', m.z).replace('{x}', wx).replace('{y}', ty); img.style.zIndex = String(li); tiles.appendChild(img); have.set(k, img); }
+          layers.forEach((L, li) => {
+            const k = `${m.z}/${tx}/${ty}/${li}/${L.u}`; want.add(k);
+            let img = have.get(k); if (!img) { img = document.createElement('img'); img.alt = ''; img.draggable = false; img.src = L.u.replace('{z}', m.z).replace('{x}', wx).replace('{y}', ty); img.style.zIndex = String(li); if (L.op < 1) img.style.opacity = String(L.op); tiles.appendChild(img); have.set(k, img); }
             img.style.left = Math.round(tx * 256 - x0) + 'px'; img.style.top = Math.round(ty * 256 - y0) + 'px';
           });
         }
@@ -20084,7 +20311,9 @@ div:has(>[data-testid="floating-button-wrapper__upgrade"]:only-child){display:no
     el.addEventListener('pointerdown', ev => { if (ev.button) return; drag = { x: ev.clientX, y: ev.clientY, cx: clWX(m.lon, m.z), cy: clWY(m.lat, m.z) }; try { el.setPointerCapture(ev.pointerId); } catch (e) { /* none */ } el.classList.add('tl-cl-drag'); });
     el.addEventListener('pointermove', ev => { if (!drag) return; if (Math.abs(ev.clientX - drag.x) + Math.abs(ev.clientY - drag.y) > 3 && pl.follow) clFollow(false); m.lon = clLon(drag.cx - (ev.clientX - drag.x), m.z); m.lat = clLat(drag.cy - (ev.clientY - drag.y), m.z); m.render(); });
     const up = () => { drag = null; el.classList.remove('tl-cl-drag'); };
-    el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+    el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up); el.addEventListener('lostpointercapture', up);
+    // (1.4.4: never a drag of the map's pictures or of text selected: the browser's "no drop" pointer)
+    el.addEventListener('dragstart', ev => ev.preventDefault());
     el.addEventListener('wheel', ev => { ev.preventDefault(); const r = el.getBoundingClientRect(); m.zoom(ev.deltaY < 0 ? 1 : -1, ev.clientX - r.left, ev.clientY - r.top); }, { passive: false });
     el.addEventListener('dblclick', ev => { const r = el.getBoundingClientRect(); m.zoom(1, ev.clientX - r.left, ev.clientY - r.top); });
     window.addEventListener('resize', () => { if (el.style.display !== 'none') m.render(); clLayout(); });
@@ -20180,12 +20409,25 @@ div:has(>[data-testid="floating-button-wrapper__upgrade"]:only-child){display:no
     const sl = wrap.querySelector('#cnt-fight-progress-slider');
     const seek = ev => { const r = sl.getBoundingClientRect(), span = Math.max(1, r.width - 50); const f = Math.max(0, Math.min(1, (ev.clientX - r.left - 25) / span)); clSeek(pl.t0 + f * (pl.t1 - pl.t0)); };
     let sd = false;
-    sl.addEventListener('pointerdown', ev => { if (!pl.pts.length) return; sd = true; try { sl.setPointerCapture(ev.pointerId); } catch (e) { /* none */ } seek(ev); });
-    sl.addEventListener('pointermove', ev => { if (sd) seek(ev); });
-    sl.addEventListener('pointerup', () => { sd = false; }); sl.addEventListener('pointercancel', () => { sd = false; });
+    // (1.4.4: the plane dragged along never taken for a drag of the page's own - text selected on the page, the plane's
+    // picture: the browser's "no drop" pointer, the drag over. Nothing in the slider is selected or dragged as content;
+    // the pointer kept by the slider until it is let go)
+    sl.style.userSelect = 'none'; sl.style.webkitUserSelect = 'none'; sl.style.touchAction = 'none';
+    sl.querySelectorAll('*').forEach(e => { e.setAttribute('draggable', 'false'); e.style.webkitUserDrag = 'none'; });
+    for (const ev of ['dragstart', 'selectstart']) sl.addEventListener(ev, e => e.preventDefault());
+    sl.addEventListener('mousedown', ev => { if (!ev.button) ev.preventDefault(); });
+    sl.addEventListener('pointerdown', ev => {
+      if (!pl.pts.length || ev.button) return;
+      ev.preventDefault(); try { const sel = window.getSelection && window.getSelection(); if (sel && sel.removeAllRanges) sel.removeAllRanges(); } catch (e) { /* none */ }
+      sd = true; try { sl.setPointerCapture(ev.pointerId); } catch (e) { /* none */ } seek(ev);
+    });
+    sl.addEventListener('pointermove', ev => { if (sd) { ev.preventDefault(); seek(ev); } });
+    for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) sl.addEventListener(ev, () => { sd = false; });
     wrap.querySelector('#btn-toggle-follow').addEventListener('click', () => clFollow(!pl.follow));
     wrap.querySelector('#btn-toggle-route').addEventListener('click', ev => { pl.route = !pl.route; ev.currentTarget.classList.toggle('active', pl.route); if (pl.gm) clGm('route', { on: pl.route }); else if (pl.map) pl.map.render(); });
     wrap.querySelector('#btn-toggle-chart').addEventListener('click', ev => { pl.chart = !pl.chart; ev.currentTarget.classList.toggle('active', pl.chart); const c = wrap.querySelector('#cnt-chart'); c.classList.toggle('hidden', !pl.chart); if (pl.chart) clChart(); });
+    // (1.4.4: the chart as wide as its panel, drawn again when the window is)
+    let chartT = 0; window.addEventListener('resize', () => { if (!pl.chart) return; clearTimeout(chartT); chartT = setTimeout(() => { if (pl.chart) clChart(); }, 150); });
   }
   function clFollow(on) {
     pl.follow = !!on; const b = document.getElementById('btn-toggle-follow'); if (b) b.classList.toggle('active', pl.follow);
@@ -20199,20 +20441,16 @@ div:has(>[data-testid="floating-button-wrapper__upgrade"]:only-child){display:no
   // FR24 has none to give; a flight of a log rebuilt here: its public ADS-B track - pbFlight)
   async function clTrack(id, ts) {
     if (PB_SYN.test(id) || !/^[0-9a-f]{1,12}$/.test(id)) { const f = await pbFlight({ id, dep: ts }); return f && f.ok ? { pts: f.pts, cs: f.cs || '', fn: f.flightNumber || '', o: f.origin, d: f.destination, fr24: false, hex: clean(f.hex || '').toLowerCase(), type: clean(f.type || '') } : null; }
-    try {
-      const j = await fr24PbJson(id, ts || nowS(), { priority: true, timeout: 20000 });
-      try { fr24TrackSend(id, fr24PbParse(j)); } catch (e) { /* not sent */ }
-      const fl = j && j.result && j.result.response && j.result.response.data && j.result.response.data.flight, tr = fl && fl.track;
-      if (Array.isArray(tr) && tr.length > 1) {
-        const pts = tr.filter(p => p && fin(p.latitude) && fin(p.longitude) && fin(p.timestamp)).map(p => ({ t: p.timestamp, lat: p.latitude, lon: p.longitude, alt: p.altitude && fin(p.altitude.feet) ? p.altitude.feet : null, gs: p.speed && fin(p.speed.kts) ? p.speed.kts : null, trk: fin(p.heading) ? p.heading : null, vr: p.verticalSpeed && fin(p.verticalSpeed.fpm) ? p.verticalSpeed.fpm : null })).sort((a, b) => a.t - b.t);
-        const idn = fl.identification || {}, ap = fl.airport || {}, apOf = x => x && x.code ? { code: x.code.iata || x.code.icao || '', name: x.name || '', city: (x.position && x.position.region && x.position.region.city) || x.name || '', lat: x.position && x.position.latitude, lon: x.position && x.position.longitude } : null;
-        const im = fl.aircraftImages || {}, ph = (im.large || im.medium || im.thumbnails || [])[0] || null, idf = (fl.aircraft && fl.aircraft.identification) || {};
-        noteCsFn(idn.callsign, idn.number && idn.number.default, pts.length ? pts[0].t : 0);
-        return { pts, cs: clean(idn.callsign || ''), fn: clean((idn.number && idn.number.default) || ''), o: apOf(ap.origin), d: apOf(ap.destination), fr24: true, median: fl.median || null, photo: ph, msn: clean(idf.serialNo || ''), model: clean((fl.aircraft && fl.aircraft.model && fl.aircraft.model.text) || ''), type: clean((fl.aircraft && fl.aircraft.model && fl.aircraft.model.code) || ''), hex: clean(idf.modes || '').toLowerCase() };
-      }
-    } catch (e) { /* FR24's not had: the monitor's */ }
-    const r = await pbRaw(id, ts).catch(() => ({ pts: [], m: {} }));
-    return r.pts.length > 1 ? { pts: r.pts, cs: clean(r.m.cs || ''), fn: clean(r.m.fn || ''), o: null, d: null, fr24: true, hex: clean(r.m.hex || '').toLowerCase() } : null;
+    // (1.4.4: FR24's track from wherever it is - the monitor, FR24's live trail, FR24's playback - asked at once
+    // (06-pbpage pbFr24Track); FR24's own figures of the flight - its airports, average time, picture - from its playback)
+    const tk = await pbFr24Track(id, ts, { meta: true, anyAge: true }).catch(() => ({ pts: [], m: {} }));
+    if (!tk || !tk.pts || tk.pts.length < 2) return null;
+    const m = tk.m || {}, fl = tk.fl || null, pts = tk.pts;
+    if (!fl) return { pts, cs: clean(m.cs || ''), fn: clean(m.fn || ''), o: null, d: null, fr24: true, hex: clean(m.hex || '').toLowerCase(), type: clean(m.type || '') };
+    const idn = fl.identification || {}, ap = fl.airport || {}, apOf = x => x && x.code ? { code: x.code.iata || x.code.icao || '', name: x.name || '', city: (x.position && x.position.region && x.position.region.city) || x.name || '', lat: x.position && x.position.latitude, lon: x.position && x.position.longitude } : null;
+    const im = fl.aircraftImages || {}, ph = (im.large || im.medium || im.thumbnails || [])[0] || null, idf = (fl.aircraft && fl.aircraft.identification) || {};
+    noteCsFn(idn.callsign, idn.number && idn.number.default, pts[0].t);
+    return { pts, cs: clean(idn.callsign || m.cs || ''), fn: clean((idn.number && idn.number.default) || m.fn || ''), o: apOf(ap.origin), d: apOf(ap.destination), fr24: true, median: fl.median || null, photo: ph, msn: clean(idf.serialNo || ''), model: clean((fl.aircraft && fl.aircraft.model && fl.aircraft.model.text) || ''), type: clean((fl.aircraft && fl.aircraft.model && fl.aircraft.model.code) || m.type || ''), hex: clean(idf.modes || m.hex || '').toLowerCase() };
   }
   // (the airport a row names - its desk cell's words and link; the panel shows "Liverpool <small>(LPL)</small>")
   function clRowAp(td) {
@@ -20405,24 +20643,98 @@ div:has(>[data-testid="floating-button-wrapper__upgrade"]:only-child){display:no
     try { history.replaceState(history.state, '', location.pathname + location.search); } catch (e) { /* none */ }
   }
   // (the old panel's chart: the flight's height and ground speed over its time, the moment played marked)
+  // ---- (1.4.4) the flight's chart, as FR24's live page draws its "Speed & Altitude graph" (Highcharts there): a dark
+  // panel, its two keys above; ground speed (#ddba2f) and barometric altitude (#81b5f0) as smooth lines of 2 px, each on
+  // its own scale from nought (three lines across, at nought, half and the top); a line down at each time marked below
+  // (every ten minutes, or what fits), "UTC" under them; the moment under the pointer told in FR24's white box - its day
+  // and time, then each figure in its colour - with the points marked on the lines (a circle, a diamond). Off the
+  // pointer, the points mark the moment played. Its figures in the main map's units
+  const CL_GS = '#ddba2f', CL_ALT = '#81b5f0';
+  // (each scale as Highcharts makes it: a step of 1, 2, 2.5, 5 or 10 times a power of ten - the nearest to the figures'
+  // top (and 5 % over it) for a step every 72 px - from nought, a line across at each step. FR24's own: a flight up to
+  // 15,025 ft tops at 20,000, its highest point three quarters up)
+  const clHcStep = v => { const mag = Math.pow(10, Math.floor(Math.log10(v))), n = v / mag, M = [1, 2, 2.5, 5, 10]; for (let i = 0; i < M.length; i++) if (n <= (M[i] + (M[i + 1] || M[i])) / 2) return M[i] * mag; return 10 * mag; };
+  // ({ iv: its step, n: the steps up to the top }; the two scales then given the same number of lines - Highcharts'
+  // alignTicks: the one with fewer steps another step up)
+  function clHcAxis(max, len) {
+    if (!(max > 0)) return { iv: 1, n: 1 };
+    let iv = clHcStep(max * 1.05 * 72 / len);
+    while (Math.ceil(max / iv - 1e-9) > 2) iv *= 2;
+    return { iv, n: Math.max(1, Math.ceil(max / iv - 1e-9)) };
+  }
+  // (the times marked: every 1, 2, 5, 10, 15 or 30 minutes, 1, 2, 3, 4, 6, 8 or 12 hours or a day - the first 60 px
+  // apart at least: FR24's 10 minutes on its 307 px for a flight of 48)
+  const CL_STEPS = [60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 14400, 21600, 28800, 43200, 86400];
+  // (Highcharts' spline: each point's two control points a third of the way to its neighbours, laid level through it -
+  // and never past the higher or lower of the point and its neighbour)
+  function clSpline(xy) {
+    if (!xy.length) return '';
+    let d = `M ${xy[0][0].toFixed(2)} ${xy[0][1].toFixed(2)}`, prevR = xy[0];
+    const sm = 1.5, den = sm + 1;
+    for (let i = 1; i < xy.length; i++) {
+      const [x, y] = xy[i], last = xy[i - 1], next = xy[i + 1];
+      let lx = x, ly = y, rx = x, ry = y;
+      if (next) {
+        lx = (sm * x + last[0]) / den; ly = (sm * y + last[1]) / den; rx = (sm * x + next[0]) / den; ry = (sm * y + next[1]) / den;
+        if (rx !== lx) { const c = ((ry - ly) * (rx - x)) / (rx - lx) + y - ry; ly += c; ry += c; }
+        if (ly > last[1] && ly > y) { ly = Math.max(last[1], y); ry = 2 * y - ly; } else if (ly < last[1] && ly < y) { ly = Math.min(last[1], y); ry = 2 * y - ly; }
+        if (ry > next[1] && ry > y) { ry = Math.max(next[1], y); ly = 2 * y - ry; } else if (ry < next[1] && ry < y) { ry = Math.min(next[1], y); ly = 2 * y - ry; }
+      }
+      d += ` C ${prevR[0].toFixed(2)} ${prevR[1].toFixed(2)} ${lx.toFixed(2)} ${ly.toFixed(2)} ${x.toFixed(2)} ${y.toFixed(2)}`;
+      prevR = [rx, ry];
+    }
+    return d;
+  }
+  const CL_DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   function clChart() {
-    const box = pl.wrap.querySelector('#cnt-chart'), P = pl.pts; if (!P.length) { box.innerHTML = ''; return; }
-    const W = Math.max(400, box.clientWidth - 40 || 1000), H = 325, L = 56, R = 56, T = 30, B = 34, t0 = pl.t0, span = Math.max(1, pl.t1 - pl.t0);
-    const maxA = Math.max(1000, ...P.map(p => p.alt || 0)) * 1.1, maxS = Math.max(100, ...P.map(p => p.gs || 0)) * 1.1;
-    const X = t => L + (t - t0) / span * (W - L - R), YA = v => T + (1 - v / maxA) * (H - T - B), YS = v => T + (1 - v / maxS) * (H - T - B);
-    const line = (k, Y) => P.filter(p => fin(p[k])).map((p, i) => `${i ? 'L' : 'M'}${X(p.t).toFixed(1)} ${Y(p[k]).toFixed(1)}`).join('');
-    let grid = '';
-    for (let i = 0; i <= 4; i++) { const y = T + i * (H - T - B) / 4; grid += `<line x1="${L}" y1="${y}" x2="${W - R}" y2="${y}" stroke="#444" stroke-width="1"/><text x="${L - 6}" y="${y + 4}" fill="#f7c121" font-size="11" text-anchor="end">${Math.round(maxA * (1 - i / 4) / 100) * 100}</text><text x="${W - R + 6}" y="${y + 4}" fill="#5ab4f0" font-size="11">${Math.round(maxS * (1 - i / 4))}</text>`; }
-    for (let i = 0; i <= 6; i++) { const t = t0 + span * i / 6, x = X(t); grid += `<text x="${x}" y="${H - B + 18}" fill="#bbb" font-size="11" text-anchor="middle">${new Date(t * 1000).toISOString().slice(11, 16)}</text>`; }
-    const area = line('alt', YA); const firstA = P.find(p => fin(p.alt)), lastA = [...P].reverse().find(p => fin(p.alt));
-    box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${grid}${firstA ? `<path d="${area}L${X(lastA.t).toFixed(1)} ${H - B}L${X(firstA.t).toFixed(1)} ${H - B}Z" fill="#f7c121" fill-opacity=".18"/>` : ''}<path d="${area}" fill="none" stroke="#f7c121" stroke-width="2"/><path d="${line('gs', YS)}" fill="none" stroke="#5ab4f0" stroke-width="2"/><text x="${L}" y="18" fill="#f7c121" font-size="12">Altitude (ft)</text><text x="${W - R}" y="18" fill="#5ab4f0" font-size="12" text-anchor="end">Ground speed (kts)</text><line class="tl-cl-mark" x1="0" y1="${T}" x2="0" y2="${H - B}" stroke="#fff" stroke-width="1" stroke-dasharray="3 3"/></svg>`;
-    box.dataset.w = String(W); clChartMark();
+    const box = pl.wrap.querySelector('#cnt-chart'), P = pl.pts; if (!P.length) { box.innerHTML = ''; pl.gc = null; return; }
+    const W = Math.max(300, (box.clientWidth || 1000) - 16), H = 160, PT = 10, PH = 96, t0 = pl.t0, span = Math.max(1, pl.t1 - pl.t0);
+    const gs = P.filter(p => fin(p.gs)), al = P.filter(p => fin(p.alt) || p.gnd);
+    const ag = clHcAxis(Math.max(0, ...gs.map(p => p.gs)), PH), aa = clHcAxis(Math.max(0, ...al.map(p => p.gnd ? 0 : p.alt)), PH), steps = Math.max(ag.n, aa.n);
+    const maxG = ag.iv * steps, maxA = aa.iv * steps;
+    const X = t => (t - t0) / span * W, YG = v => PH - v / maxG * PH, YA = v => PH - v / maxA * PH;
+    const step = CL_STEPS.find(s => s / span * W >= 60) || 86400, ticks = []; for (let t = Math.ceil(t0 / step) * step; t <= pl.t1; t += step) ticks.push(t);
+    const hm = t => new Date(t * 1000).toISOString().slice(11, 16);
+    let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`;
+    svg += '<g class="tl-g-xgrid">' + ticks.map(t => `<path fill="none" stroke="#6d6d6d" stroke-width="2" d="M ${Math.round(X(t))} ${PT} L ${Math.round(X(t))} ${PT + PH}"/>`).join('') + '</g>';
+    const ys = []; for (let k = 0; k <= steps; k++) ys.push(PT + PH - PH * k / steps);
+    svg += '<g class="tl-g-ygrid">' + ys.map(y => `<path fill="none" stroke="#6d6d6d" stroke-width="1" d="M 0 ${y + 0.5} L ${W} ${y + 0.5}"/>`).join('') + '</g>';
+    svg += '<g class="tl-g-xaxis">' + ticks.map(t => `<path fill="none" stroke="#333333" stroke-width="1" d="M ${Math.round(X(t)) - 0.5} ${PT + PH} L ${Math.round(X(t)) - 0.5} ${PT + PH + 10}"/>`).join('') + `<text x="${W / 2}" y="146" text-anchor="middle" style="font-size:10px;fill:rgb(164,161,161)">UTC</text><path fill="none" stroke="#333333" stroke-width="1" d="M 0 ${PT + PH + 0.5} L ${W} ${PT + PH + 0.5}"/></g>`;
+    svg += `<g transform="translate(0,${PT})"><path class="tl-g-gs" fill="none" stroke="${CL_GS}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" d="${clSpline(gs.map(p => [X(p.t), YG(p.gs)]))}"/>`;
+    svg += `<path class="tl-g-alt" fill="none" stroke="${CL_ALT}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" d="${clSpline(al.map(p => [X(p.t), YA(p.gnd ? 0 : p.alt)]))}"/>`;
+    svg += `<path class="tl-g-mgs" fill="${CL_GS}" stroke="#ffffff" stroke-width="1" d="" visibility="hidden"/><path class="tl-g-malt" fill="${CL_ALT}" stroke="#ffffff" stroke-width="1" d="" visibility="hidden"/></g>`;
+    svg += '<g class="tl-g-labels">' + ticks.map(t => `<text x="${X(t).toFixed(2)}" y="133" text-anchor="middle" style="font-size:12px;fill:rgb(209,208,208)">${hm(t)}</text>`).join('') + '</g></svg>';
+    box.innerHTML = `<article class="tl-cl-graph"><div class="tl-cl-legend"><div><div class="tl-cl-sq alt">Barometric altitude</div><div class="tl-cl-sq gs">Ground speed</div></div></div><div class="tl-cl-hc">${svg}<div class="tl-cl-gtip"></div></div></article>`;
+    pl.gc = { W, PT, X, YG, YA, gs, al, hover: false };
+    const hc = box.querySelector('.tl-cl-hc');
+    hc.addEventListener('mousemove', ev => { const r = hc.getBoundingClientRect(); clChartAt(t0 + Math.max(0, Math.min(1, (ev.clientX - r.left) / W)) * span, true); });
+    hc.addEventListener('mouseleave', () => { if (pl.gc) pl.gc.hover = false; clChartMark(); });
+    clChartMark();
+  }
+  // (the point of a list nearest t)
+  const clNear = (L, t) => { let lo = 0, hi = L.length - 1; if (hi < 0) return null; while (lo < hi) { const m = (lo + hi) >> 1; if (L[m].t < t) lo = m + 1; else hi = m; } return lo > 0 && Math.abs(L[lo - 1].t - t) <= Math.abs(L[lo].t - t) ? L[lo - 1] : L[lo]; };
+  function clChartAt(t, hover) {
+    const g = pl.gc, box = pl.wrap && pl.wrap.querySelector('#cnt-chart'); if (!g || !box) return;
+    g.hover = !!hover;
+    const a = clNear(g.al, t), s = clNear(g.gs, t), mg = box.querySelector('.tl-g-mgs'), ma = box.querySelector('.tl-g-malt'), tip = box.querySelector('.tl-cl-gtip');
+    if (s && mg) { const x = g.X(s.t), y = g.YG(s.gs); mg.setAttribute('d', `M ${x.toFixed(2)} ${(y + 6).toFixed(2)} A 6 6 0 1 1 ${(x + 0.001).toFixed(3)} ${(y + 6).toFixed(2)} Z`); mg.setAttribute('visibility', 'visible'); }
+    if (a && ma) { const x = g.X(a.t), y = g.YA(a.gnd ? 0 : a.alt); ma.setAttribute('d', `M ${x.toFixed(2)} ${(y - 6).toFixed(2)} L ${(x + 6).toFixed(2)} ${y.toFixed(2)} L ${x.toFixed(2)} ${(y + 6).toFixed(2)} L ${(x - 6).toFixed(2)} ${y.toFixed(2)} Z`); ma.setAttribute('visibility', 'visible'); }
+    if (!tip) return;
+    if (!hover) { tip.style.display = 'none'; return; }
+    const at = (s || a).t, dt = new Date(at * 1000), ms = clMainSet(), n = v => Math.round(v).toLocaleString('en-GB');
+    const spd = v => ms.spd === 'kmh' ? `${n(v * 1.852)} km/h` : ms.spd === 'mph' ? `${n(v * 1.15078)} mph` : `${n(v)} kt`, alt = v => ms.alt === 'm' ? `${n(v * 0.3048)} m` : `${n(v)} ft`;
+    const head = `${CL_DAYS[dt.getUTCDay()]}, ${MONTHS[dt.getUTCMonth()]} ${dt.getUTCDate()}, ${dt.toISOString().slice(11, 16)}`;
+    tip.innerHTML = `<span class="h">${esc(head)}</span><br>${s ? `<div><span class="k" style="color:rgb(221,186,47)">Ground speed: </span><span class="v">${esc(spd(s.gs))}</span></div>` : ''}${a ? `<div><span class="k" style="color:rgb(129,181,240)">Barometric altitude: </span><span class="v">${esc(alt(a.gnd ? 0 : a.alt))}</span></div>` : ''}`;
+    tip.style.display = 'block';
+    // (beside the point - to its left where it fits, as Highcharts places it - near the top)
+    const x = g.X(at), w = tip.offsetWidth || 220;
+    tip.style.left = Math.round(x - w - 14 >= 0 ? x - w - 14 : Math.min(g.W - w, x + 14)) + 'px'; tip.style.top = '18px';
   }
   function clChartMark() {
-    const box = pl.wrap && pl.wrap.querySelector('#cnt-chart'), mk = box && box.querySelector('.tl-cl-mark'); if (!mk) return;
-    const W = Number(box.dataset.w) || 1000, x = 56 + (pl.t - pl.t0) / Math.max(1, pl.t1 - pl.t0) * (W - 112);
-    mk.setAttribute('x1', x.toFixed(1)); mk.setAttribute('x2', x.toFixed(1));
+    const g = pl.gc; if (!g || g.hover || !pl.pts.length) return;
+    clChartAt(pl.t, false);
   }
+
 
   // ---- counting installs: an anonymous id and a hello to the monitor, at most twice a day -------------------------------
   // One random id per install (128 bits, made here - nothing about the person or the browser in it), with the version, the
@@ -20770,23 +21082,47 @@ div:has(>[data-testid="floating-button-wrapper__upgrade"]:only-child){display:no
       return { pts, m: (j && j.m) || {}, sp: !!(j && j.sp) };
     } catch (e) { return { pts: [], m: {} }; }
   }
-  // (1.4.3) FR24's own whole track of its flight, where the monitor has only its scans' points of it (or none) and FR24 still
-  // plays it (its week): asked of FR24 as its own player asks it, sent to the monitor to keep, and put with the monitor's -
-  // each second once, FR24's playback's point first
+  // (1.4.4) A flight's FR24 track, as soon as it can be had. The monitor's (FR24's trail kept as the flight came down, its
+  // playback, browsers' copies, the scans' points), this browser's copy of FR24's live trail (a flight of the last day:
+  // FR24's follow stream, every point its map draws - asked through the page) and FR24's playback (its week) asked at once:
+  // 1.4.3 asked the monitor (up to 20 s), then FR24 (up to 15 s), one after the other. The monitor's whole track is played
+  // as soon as it is in, with what else is in by then; else everything that comes in its time. Each second once: FR24's
+  // playback's point first, a figure it lacks from the others'. FR24's playback goes to the monitor to keep where the
+  // monitor had only the scans' points of it (or none); the live trail goes as it comes (03-data fr24LiveSend).
   const PB_WEEK = 7.5 * 86400;
-  async function pbFr24Whole(fid, t, r) {
-    r = r || { pts: [], m: {} };
-    if (r.pts.length && !r.sp) return r;
-    const t0 = r.pts.length ? r.pts[0].t : t;
-    if (!(t0 > 0) || nowS() - t0 > PB_WEEK) return r;
-    let tr = null; try { tr = fr24PbParse(await fr24PbJson(fid, t0, { priority: true, timeout: 15000 })); } catch (e) { tr = null; }
-    if (!tr || tr.pts.length < 2) return r;
-    try { fr24TrackSend(fid, tr); } catch (e) { /* not sent */ }
-    const by = new Map(); for (const p of r.pts) by.set(p.t, p); for (const p of tr.pts) by.set(p.t, Object.assign({}, by.get(p.t) || {}, p));
-    const fl = tr.fl || {}, idn = fl.identification || {}, ac = fl.aircraft || {}, ap = fl.airport || {}, code = x => clean((x && x.code && (x.code.iata || x.code.icao)) || '');
-    const m = Object.assign({ cs: clean(idn.callsign || ''), fn: clean((idn.number && idn.number.default) || ''), reg: clean((ac.identification && ac.identification.registration) || ''), hex: clean((ac.identification && ac.identification.modes) || '').toLowerCase(), type: clean((ac.model && ac.model.code) || ''), from: code(ap.origin), to: code(ap.destination) }, r.m || {});
+  function pbFr24Merge(lists) {
+    const by = new Map(), has = v => v !== null && v !== undefined && v !== '';
+    for (const L of lists) for (const p of L || []) {
+      if (!p || !fin(p.t) || !fin(p.lat) || !fin(p.lon)) continue;
+      const o = by.get(p.t); if (!o) { by.set(p.t, Object.assign({}, p)); continue; }
+      for (const k of Object.keys(p)) if (has(p[k]) && !has(o[k])) o[k] = p[k];
+    }
+    return [...by.values()].sort((a, b) => a.t - b.t);
+  }
+  function pbFr24Meta(tr) {
+    const fl = (tr && tr.fl) || {}, idn = fl.identification || {}, ac = fl.aircraft || {}, ap = fl.airport || {}, code = x => clean((x && x.code && (x.code.iata || x.code.icao)) || '');
+    const m = { cs: clean(idn.callsign || ''), fn: clean((idn.number && idn.number.default) || ''), reg: clean((ac.identification && ac.identification.registration) || ''), hex: clean((ac.identification && ac.identification.modes) || '').toLowerCase(), type: clean((ac.model && ac.model.code) || ''), from: code(ap.origin), to: code(ap.destination) };
     for (const k of Object.keys(m)) if (!m[k]) delete m[k];
-    return { pts: [...by.values()].sort((a, b) => a.t - b.t), m, sp: false, whole: true };
+    return m;
+  }
+  async function pbFr24Track(fid, t, o) {
+    o = o || {}; fid = String(fid || '').toLowerCase();
+    if (!/^[0-9a-f]{1,12}$/.test(fid)) return { pts: [], m: {} };
+    const tt = t > 1e9 ? t : 0, age = tt ? nowS() - tt : 0;
+    const monP = pbRaw(fid, tt);
+    const liveP = !tt || age < 86400 ? fr24LiveTrail(fid, o.liveMs || 6000).catch(() => null) : Promise.resolve(null);
+    // (o.anyAge: asked whatever its age - the old pages' player always asked FR24, which plays a paid account more than a week)
+    const pbP = !tt || age < PB_WEEK || o.anyAge ? fr24PbJson(fid, tt || nowS(), { priority: true, timeout: o.pbMs || 12000 }).then(j => fr24PbParse(j)).catch(() => null) : Promise.resolve(null);
+    Promise.all([monP, pbP]).then(([r, tr]) => { if (tr && tr.pts.length >= 2 && (r.sp || r.pts.length < 2)) fr24TrackSend(fid, tr); }).catch(() => {});
+    const r = await monP;
+    const grace = (p, ms) => Promise.race([p, sleep(ms).then(() => null)]);
+    const whole = r.pts.length >= 2 && !r.sp;
+    // (the old page's panel wants FR24's own figures of the flight - its average time, its picture: a little longer for them)
+    const [lv, tr] = whole ? await Promise.all([grace(liveP, 300), grace(pbP, o.meta ? 2500 : 300)]) : await Promise.all([liveP, pbP]);
+    const lvOk = lv && lv.pts && lv.pts.length >= 2, trOk = tr && tr.pts && tr.pts.length >= 2;
+    if (!lvOk && !trOk) return r;
+    const m = Object.assign({}, lvOk ? lv.m : {}, r.m || {}, trOk ? pbFr24Meta(tr) : {});
+    return { pts: pbFr24Merge([trOk ? tr.pts : null, r.pts, lvOk ? lv.pts : null]), m, sp: false, whole: true, fl: trOk ? tr.fl || null : null };
   }
   // (the public ADS-B record of the days from t0 to t1, as the engine's points: adsb.lol's - and airplanes.live's for a
   // day gone, filling adsb.lol's holes)
@@ -20819,12 +21155,14 @@ div:has(>[data-testid="floating-button-wrapper__upgrade"]:only-child){display:no
     let list = [];
     try { const j = await monGet(`/fr24of?hex=${hex}&t0=${Math.round(t0)}&t1=${Math.round(t1)}`, { timeout: 12000 }); list = Array.isArray(j && j.list) ? j.list : []; } catch (e) { return []; }
     const by = new Map(); let most = 0;
-    for (const x of list.filter(x => x && /^[0-9a-f]{1,12}$/.test(String(x.fid || ''))).slice(0, 4)) {
-      // (1.4.3: each FR24 flight of it then as FR24's whole track, within FR24's week - the scans' points otherwise)
-      const r = await pbFr24Whole(String(x.fid), fin(x.t0) ? x.t0 : t0, await pbRaw(String(x.fid), fin(x.t0) ? x.t0 : t0));
-      let n = 0; for (const p of r.pts) if (p.t >= t0 && p.t <= t1 && !by.has(p.t)) { by.set(p.t, p); n++; }
+    // (1.4.3: each FR24 flight of it then as FR24's whole track, within FR24's week - the scans' points otherwise; 1.4.4:
+    // all at once)
+    const xs = list.filter(x => x && /^[0-9a-f]{1,12}$/.test(String(x.fid || ''))).slice(0, 4);
+    const rs = await Promise.all(xs.map(x => pbFr24Track(String(x.fid), fin(x.t0) ? x.t0 : t0).catch(() => ({ pts: [], m: {} }))));
+    xs.forEach((x, i) => {
+      const r = rs[i]; let n = 0; for (const p of r.pts) if (p.t >= t0 && p.t <= t1 && !by.has(p.t)) { by.set(p.t, p); n++; }
       if (metaOut && n > most && r.m) { most = n; Object.assign(metaOut, r.m, { fid: String(x.fid) }); }
-    }
+    });
     return [...by.values()].sort((p, q) => p.t - q.t);
   }
   // ---- (1.4.1) what FR24's player names a flight by: its flight number, its airline (or the aircraft's operator / owner)
@@ -20913,19 +21251,74 @@ div:has(>[data-testid="floating-button-wrapper__upgrade"]:only-child){display:no
   }
   // (a row's leg - its FR24 id, its times, its airports - under flight number fn: { std, sta } or null)
   function schedOfLeg(l, fn) {
-    const m = fn && fnSchedMemo.get(clean(fn).toUpperCase()); if (!m || !m.list.length || !l) return null;
-    const fid = String(l.fid || '').toLowerCase();
-    let s = fid ? m.list.find(x => x.fid === fid) : null;
+    const m = fn && fnSchedMemo.get(clean(fn).toUpperCase()), own = fn ? fr24RowScheds(fn) : [];
+    if (!l || ((!m || !m.list.length) && !own.length)) return null;
+    const list = m ? m.list : [], fid = String(l.fid || '').toLowerCase();
+    let s = fid ? list.find(x => x.fid === fid) || own.find(x => x.fid === fid) : null;
     if (!s) {
       const off = l.tOff || l.tStart, on = l.tOn || (l.ended ? l.tEnd : 0), from = l.from && l.from.id, to = l.to && l.to.id;
       let bd = 3 * 3600 + 1;
-      for (const x of m.list) {
+      for (const x of list.concat(own)) {
         if ((x.from && from && x.from !== from) || (x.to && to && x.to !== to)) continue;
         const d = x.std && off ? Math.abs(x.std - off) : x.sta && on ? Math.abs(x.sta - on) : Infinity;
         if (d < bd) { bd = d; s = x; }
       }
     }
-    return s ? { std: s.std || 0, sta: s.sta || 0 } : null;
+    return s ? { std: s.std || 0, sta: s.sta || 0 } : (schedInfer(l, list.concat(own)) || null);
+  }
+  // ---- (1.4.4) a row FR24's kept times do not reach (the monitor keeps them from 1.4.3 on, its boards' week before
+  // that): its scheduled times from the flight number's timetable. An airline's timetable is in local time and holds for
+  // an IATA season (the last Sunday of March to the last Saturday of October, the rest of the year): the same number on
+  // the same route in the same season leaves at the same local time - the same day of the week first, else the nearest
+  // day. Taken only where the row's own take-off fits it (half an hour before to three hours after); the arrival by the
+  // timetable's time between its two. FR24's own rows of the aircraft (its week) count as well as the monitor's
+  // (a zone's offset from UTC at t, s - kept by the hour: a log of a year's rows asks it hundreds of thousands of times)
+  const tzFmt = new Map(), tzOffMemo = new Map();
+  function tzOffAt(t, tz) {
+    if (!tz || !fin(t)) return 0;
+    const k = tz + '|' + Math.floor(t / 3600), c = tzOffMemo.get(k); if (c !== undefined) return c;
+    let f = tzFmt.get(tz);
+    if (f === undefined) { try { f = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }); } catch (e) { f = null; } tzFmt.set(tz, f); }
+    let off = 0;
+    if (f) { try { const p = {}, h = Math.floor(t / 3600) * 3600; for (const x of f.formatToParts(new Date(h * 1000))) p[x.type] = +x.value; off = Math.round((Date.UTC(p.year, p.month - 1, p.day, p.hour % 24, p.minute, p.second) / 1000 - h) / 60) * 60; } catch (e) { off = 0; } }
+    tzOffMemo.set(k, off); if (tzOffMemo.size > 50000) tzOffMemo.clear();
+    return off;
+  }
+  // (the IATA season a moment is in: 'S2026' the summer, 'W2026' the winter that starts that October - from 01:00 UTC of
+  // the last Sunday of March and of October)
+  const seasonMemo = new Map();
+  function iataSeason(t) {
+    const y = new Date(t * 1000).getUTCFullYear();
+    let b = seasonMemo.get(y);
+    if (!b) { const lastSun = m => { const d = new Date(Date.UTC(y, m + 1, 0)); return Date.UTC(y, m, d.getUTCDate() - d.getUTCDay(), 1) / 1000; }; b = [lastSun(2), lastSun(9)]; seasonMemo.set(y, b); }
+    return t < b[0] ? 'W' + (y - 1) : t < b[1] ? 'S' + y : 'W' + y;
+  }
+  // (FR24's own rows of the aircraft open - its flight list, its week: [{ fid, std, sta, from, to }] of number fn)
+  function fr24RowScheds(fn) {
+    const f = clean(fn).toUpperCase(), out = []; if (!f) return out;
+    for (const v of fr24.schedules.values()) for (const r of (v && v.rows) || []) if (r && r.num === f && r.id && (r.std || r.sta)) out.push({ fid: r.id.toString(16), std: r.std || 0, sta: r.sta || 0, from: r.o || 0, to: r.d || 0 });
+    return out;
+  }
+  function schedInfer(l, refs) {
+    const off = l && (l.tOff || l.tStart); if (!(off > 1e9) || !refs || !refs.length) return null;
+    const from = l.from && l.from.id, to = l.to && l.to.id, apF = from ? apById(from) : null, tzF = (apF && apF.tzName) || '';
+    const season = iataSeason(off), local = t => t + tzOffAt(t, tzF), day = t => Math.floor(local(t) / 86400), wd = t => (day(t) + 4) % 7;
+    let best = null, bestScore = Infinity;
+    for (const x of refs) {
+      if (!(x && x.std > 1e9) || Math.abs(x.std - off) < 1800 || iataSeason(x.std) !== season) continue;
+      if (!(x.from && from && x.from === from) || (x.to && to && x.to !== to)) continue;
+      const tod = ((local(x.std) % 86400) + 86400) % 86400;
+      // (its local time on the row's day - or the day before or after, for a flight near midnight)
+      let std = 0, fit = Infinity;
+      for (let k = -1; k <= 1; k++) {
+        const guess = (day(off) + k) * 86400 + tod, t = guess - tzOffAt(guess - tzOffAt(guess, tzF), tzF), d = off - t;
+        if (d >= -1800 && d <= 3 * 3600 && Math.abs(d - 900) < fit) { fit = Math.abs(d - 900); std = t; }
+      }
+      if (!std) continue;
+      const score = (wd(x.std) === wd(off) ? 0 : 1e8) + Math.abs(x.std - off) / 60 + fit / 600;
+      if (score < bestScore) { bestScore = score; best = { std, sta: x.sta > x.std && x.sta - x.std < 20 * 3600 ? std + (x.sta - x.std) : 0 }; }
+    }
+    return best ? { std: best.std, sta: best.sta, inferred: true } : null;
   }
   // (the rows' flight numbers - once known - their scheduled times asked for, the rows drawn again when any came)
   const wantScheds = (legs, redraw) => {
@@ -21020,7 +21413,7 @@ div:has(>[data-testid="floating-button-wrapper__upgrade"]:only-child){display:no
     const placesP = Promise.race([Promise.all([loadAirports().catch(() => null), loadOa().catch(() => null), loadSites().catch(() => null)]), sleep(8000)]);
     // (FR24's own flight: the monitor's positions of it - which say which aircraft it was - and its live record here)
     // (1.4.3: FR24's whole track of it, from FR24 itself within its week, where the monitor has only its scans' points)
-    const raw = fidNum ? await pbFr24Whole(id, hint, await pbRaw(id, hint)) : { pts: [], m: {} };
+    const raw = fidNum ? await pbFr24Track(id, hint) : { pts: [], m: {} };
     if (!/^[0-9a-f]{6}$/.test(hex) && fidNum && live.get(fidNum)) hex = clean(live.get(fidNum).hex).toLowerCase();
     if (!/^[0-9a-f]{6}$/.test(hex) && /^[0-9a-f]{6}$/.test(raw.m.hex || '')) hex = raw.m.hex;
     if (!hint && raw.pts.length) hint = raw.pts[0].t;
@@ -22266,7 +22659,7 @@ html.tl-pv-play #tl-pv .tl-pv-backpill{display:flex}
   // (the version whose "what's new" was put away, and the one whose dot on the button the window was opened for)
   const UB_SEEN_KEY = 'tweeks.fr24.ladd.seenver', UB_DOT_KEY = 'tweeks.fr24.ladd.dotver';
   // (the newest CHANGELOG section's headlines, written in by build.mjs: { v, items })
-  const UB_WHATS_NEW = {"v":"1.4.3","items":["**The iPhone and iPad app updates itself.** A new version is offered as the Android app offers it: \"Update available. Version x of LADD Unblocker is out (this phone has y). Update now?\" when the app opens, and from the page's Update button. Update downloads it, checks it and loads FR24 again with it. Nothing to reinstall. Install 1.4.3 by hand once; it updates itself from then on.","**FR24's map and panels load at their own speed again.** Since 1.4.2 FR24's airport pins (its own and the OurAirports ones) and flights' airports showed nothing, or \"N/A\", for up to 20 seconds on a phone. The script was putting all of OurAirports' 63,000 airfields into FR24's own airport list, which FR24 then had to read before drawing anything; until 1.4.2 that list usually was not ready in time. FR24's list is now left as it comes, and the airfields are added to FR24's tables a slice at a time, as before for those it already had. The landing-site and heliport lists are also built in slices, so the page keeps responding while they load.","**FR24's padlocked serial number (MSN) in its player is filled**, from the same registers and picture sites as the log pages.","**Playback uses FR24's own track.** The player draws FR24's own positions of a flight, as FR24's player does. Public ADS-B is used only where FR24 has nothing of the flight: before FR24 picked it up, after it lost it, and in a gap of ten minutes or more. Before, ADS-B filled every gap of a minute, and the monitor keeps an airliner's position only every three minutes, so most of a playback was ADS-B.","**Flights older than FR24's week play in the app.** FR24's own player sends a free account to its \"Search for flights\" page for those. They now open in this script's player. A flight that cannot be found says so, with a Back button, instead of leaving the search page.","**Old-style log pages after FR24's own links.** An aircraft or flight-number page opened from FR24's search box, a board or the map, without a page load, was FR24's new page. It is now loaded and drawn as the old one."]};
+  const UB_WHATS_NEW = {"v":"1.4.4","items":["**Playback opens fast again.** The monitor stood still for 6 to 14 seconds each time it looked up a flight's FR24 positions: it read a whole day's index (over a million lines on a busy day) for every one of the four days a playback looks at, in each of its three stores. Lookups now take a few milliseconds, and the monitor uses far less memory. The player also asks the monitor, FR24's live trail and FR24's playback at the same time instead of one after another (up to 35 seconds before).","**FR24's own track at the density of FR24's live map.**","**STD and STA on rows past what FR24 and the monitor kept.** A row's scheduled times come from its flight number's timetable: the same route, the same IATA season, the same local time (that day of the week first), and only where the row's own take-off fits it. They are marked as coming from the timetable when you point at them. The timetable is what the monitor has kept since 1.4.3 and FR24's own rows on the page, so rows from last summer stay \"—\" until the monitor has seen that season's flights.","**Airport board cards on a phone have every item.** FR24's phone layout leaves out \"Bookmark aircraft\" and \"Bookmark flight\", and some cards have no \"Download CSV/KML\" or \"Share\". They are added to every card that lacks them, FR24's own cards included. Bookmarks go through FR24's own bookmarks, so they show in its Bookmarks list.","**The playback map takes all of the main map's settings:** ATC boundaries (red, green or blue), aeronautical charts (high, low, navaids) and oceanic tracks as well as the style, brightness and day and night line. Each one is shown as FR24's map shows it, with this script's opacity for ATC boundaries and charts. Oceanic tracks are shown on flights of the last 18 hours only (FR24 has the tracks of now).","**The night on the playback map stays in place when you zoom.** It moved at every turn of the wheel. The brightness no longer leaves the map's edges bright while it zooms."]};
   // (an aircraft with an open padlock: FR24's outline style - 24 grid, 1.5 stroke in the text colour)
   const UB_ICON = '<svg data-tl-ub-icon="" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path transform="translate(-1.6 -1.4) scale(.9)" d="M12 2.5c.8 0 1.4.9 1.4 2v4.6l6.6 4v1.8l-6.6-2v4.3l2 1.5v1.5L12 19.3l-3.4.9v-1.5l2-1.5v-4.3l-6.6 2v-1.8l6.6-4V4.5c0-1.1.6-2 1.4-2z"/><rect x="14.75" y="16.25" width="7.5" height="5.75" rx="1.2"/><path d="M16.6 16.25v-1.8a1.9 1.9 0 0 1 3.6-.85"/></svg>';
   const UB_X = '<svg viewBox="0 0 14 14" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" aria-hidden="true"><path d="M1.5 1.5l11 11M12.5 1.5l-11 11"/></svg>';
@@ -23622,6 +24015,7 @@ html.tl-no-strip .tl-strip{display:none!important}
       case 'pos': onPos(d); break;
       case 'follow': onFollow(d); break;
       case 'trail': onTrail(d); break;
+      case 'trailFull': onTrailFull(d); break;
       case 'photos': onPagePhotos(d); break;
       case 'needPhotos': onNeedPhotos(d); break;
       case 'needHist': onNeedHist(d.reg).catch(e => { log('needHist', e); postToPage('hist', { reg: d.reg, data: null }); }); break;
@@ -23909,7 +24303,7 @@ html.tl-no-strip .tl-strip{display:none!important}
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true }); else start();
   }
   }
-  try { (pageWindow()).__tweeksLadd = { version: VERSION, t143: { pbFr24First, fr24PbParse, fr24TrackSend, fr24TrackSent, pbFr24Whole, onPbRelated, endsCellsNow: typeof endsCellsNow === 'function' ? endsCellsNow : null, fnSchedules, schedOfLeg, wantScheds, legRowHtml, csFnMemo }, oaTest: { buildAirports, oaSet, closestOf, oaPageRef, oaIdNear, learnSite, oaAp, oaCity, apById, fr24Ap }, msgCount, datalinkPlan, planSpent, schedPlan, datalinkRoutes, surgeNow, morphHtml, photoJob, photosOut, monPhotos, routeSearch, onNeedNaRoutes, onTopNeed, naFromTrail, naWanted, fr24Trail, schedOf, trailFor, get shownId() { return shownId; }, posStats, get bridgeV() { return bridgeV; }, hexOfId, currentPos, idHex, engine: ENGINE, live, pending, telemetry, store, routeState, planState, globalList, fr24, todayCache, sweep, resolveTargeted, routeFor, composeRoute, composeRoute0, centralOf, calcWhy, calcGot, calcSent, calcAsk, calcFlush, calcEvidence, calcNow, calcExtra, localView, hexCalcId, altsOf, holdTerminal, termHold, worldScan, refreshLists, quickRouteAll, historyPump, histPumped, learnedStore, regCountry, fr24Sched, pubRouted, pubRecs, privatePlace, loadSites, siteNear, sites, onSched, pubMem: () => pubMem, publishRoute, syncPanel, normalizeReadsb, telemOf, noteCands, csOfRec, warmHist, hostStat, wantWx, wxMap, wantNotams, closedMap, estimateEta, nNumberHex, watchList, pollWatch, accStore, accNote, statsHtml, fleetList, checkHealth, health, exportCsv, predictForHex, verifyAgainstList, strikes, revokedIds, fr24Named, noteFr24Named, loadHistory, loadToday, readTrace, classifyTrace, fetchTrace, netState, NETS, sourcesHtml, logGaps, fetchJetphotos, loadRunways, knownLegs, areaCache, pollView, saveSnapshot, boardNoteLegs, boardNoteFlight, boardNoteSched, boardScrub, boardLoad, boardList, naRouteOf, naEvidenceOf, pbWhere, pbFlight, pbSynId, onPbPage, legRowHtml, pbHashPlay, noteNa, naFeed, matchParked, parkedTick, isProv, adopt, recordFromMatch, matchAgainstList, verifyAll, fillAircraftHeader, ownersOut, identityToMonitor, matchByTraces, boardDrain, boardMem, onNeedBoard, operatorOf, shownOwner, enrich, userConfirm, userDestOf, monGet, monPost, monCheck, noteFr24Blocked, monLive, monUp, MON_DEFAULTS, get monBase() { return monBase; }, liveSources, tatSource: TAT_SOURCE, telOut, noteTelOut, reportTel, pbOut, srvIds, pullSrvIds, srvAdopt, reportToMonitor, srvRoute, srvRec, crowdOf, routesOut, routesSent, noteRouteOut, noteRouteWithdrawn, learnFromLeg, learnOutTake, learnOutBack, get learnOutN() { return learnOut.length; }, get feedHdr() { return feedHdr; }, boardMonFill, natRowOf, fnRows, buildSnapshot, bootHold, firAt, loadFir, onAirAsk, pb, onPbFeed, onPbFollow, onPbHex, pbRouteFor, pbMatch, pbFromMonitor, onNeedRoutes, onNeedAirportData, onNeedAirportPanel, liveBoardRows, runwaysOf, parseRunwayEnds, flightsOfCallsign, bootFlightPage, unlockExports, exportFile, rowWindow, hexOfFid, onNeedSearch, osmPick, wantOsmPlace, osmPlaceAt, learnSite, siteIdAt, siteBk, siteRow, apById, operatorIdOf, airlineIdByName, fr24Cat, onHistElsewhere, get viewBox() { return viewBox; }, get selectedId() { return currentId(); }, opt, setOpt, notify, openUnblockWindow, closeUnblockWindow, ensureBarButton, findBar, checkLatest, installKind, sayHello, helloSt, ubBanners, ubOffer, installId, pb141: { pbFlight, pbInfo, csFlightNumber, pbOperator, pbLegNear, pbLegOfPts, pbRunways, fnOlderRows } }; } catch (_) { /* ignore */ }
+  try { (pageWindow()).__tweeksLadd = { version: VERSION, t144: { schedInfer, iataSeason, tzOffAt, fr24RowScheds, pbFr24Track, pbFr24Merge, onTrailFull, fr24LiveTrail, fr24Full, liveSent }, t143: { pbFr24First, fr24PbParse, fr24TrackSend, fr24TrackSent, pbFr24Track, pbFr24Merge, onTrailFull, fr24LiveSend, fr24LiveTrail, fr24Full, onPbRelated, endsCellsNow: typeof endsCellsNow === 'function' ? endsCellsNow : null, fnSchedules, schedOfLeg, wantScheds, legRowHtml, csFnMemo }, oaTest: { buildAirports, oaSet, closestOf, oaPageRef, oaIdNear, learnSite, oaAp, oaCity, apById, fr24Ap }, msgCount, datalinkPlan, planSpent, schedPlan, datalinkRoutes, surgeNow, morphHtml, photoJob, photosOut, monPhotos, routeSearch, onNeedNaRoutes, onTopNeed, naFromTrail, naWanted, fr24Trail, schedOf, trailFor, get shownId() { return shownId; }, posStats, get bridgeV() { return bridgeV; }, hexOfId, currentPos, idHex, engine: ENGINE, live, pending, telemetry, store, routeState, planState, globalList, fr24, todayCache, sweep, resolveTargeted, routeFor, composeRoute, composeRoute0, centralOf, calcWhy, calcGot, calcSent, calcAsk, calcFlush, calcEvidence, calcNow, calcExtra, localView, hexCalcId, altsOf, holdTerminal, termHold, worldScan, refreshLists, quickRouteAll, historyPump, histPumped, learnedStore, regCountry, fr24Sched, pubRouted, pubRecs, privatePlace, loadSites, siteNear, sites, onSched, pubMem: () => pubMem, publishRoute, syncPanel, normalizeReadsb, telemOf, noteCands, csOfRec, warmHist, hostStat, wantWx, wxMap, wantNotams, closedMap, estimateEta, nNumberHex, watchList, pollWatch, accStore, accNote, statsHtml, fleetList, checkHealth, health, exportCsv, predictForHex, verifyAgainstList, strikes, revokedIds, fr24Named, noteFr24Named, loadHistory, loadToday, readTrace, classifyTrace, fetchTrace, netState, NETS, sourcesHtml, logGaps, fetchJetphotos, loadRunways, knownLegs, areaCache, pollView, saveSnapshot, boardNoteLegs, boardNoteFlight, boardNoteSched, boardScrub, boardLoad, boardList, naRouteOf, naEvidenceOf, pbWhere, pbFlight, pbSynId, onPbPage, legRowHtml, pbHashPlay, noteNa, naFeed, matchParked, parkedTick, isProv, adopt, recordFromMatch, matchAgainstList, verifyAll, fillAircraftHeader, ownersOut, identityToMonitor, matchByTraces, boardDrain, boardMem, onNeedBoard, operatorOf, shownOwner, enrich, userConfirm, userDestOf, monGet, monPost, monCheck, noteFr24Blocked, monLive, monUp, MON_DEFAULTS, get monBase() { return monBase; }, liveSources, tatSource: TAT_SOURCE, telOut, noteTelOut, reportTel, pbOut, srvIds, pullSrvIds, srvAdopt, reportToMonitor, srvRoute, srvRec, crowdOf, routesOut, routesSent, noteRouteOut, noteRouteWithdrawn, learnFromLeg, learnOutTake, learnOutBack, get learnOutN() { return learnOut.length; }, get feedHdr() { return feedHdr; }, boardMonFill, natRowOf, fnRows, buildSnapshot, bootHold, firAt, loadFir, onAirAsk, pb, onPbFeed, onPbFollow, onPbHex, pbRouteFor, pbMatch, pbFromMonitor, onNeedRoutes, onNeedAirportData, onNeedAirportPanel, liveBoardRows, runwaysOf, parseRunwayEnds, flightsOfCallsign, bootFlightPage, unlockExports, exportFile, rowWindow, hexOfFid, onNeedSearch, osmPick, wantOsmPlace, osmPlaceAt, learnSite, siteIdAt, siteBk, siteRow, apById, operatorIdOf, airlineIdByName, fr24Cat, onHistElsewhere, get viewBox() { return viewBox; }, get selectedId() { return currentId(); }, opt, setOpt, notify, openUnblockWindow, closeUnblockWindow, ensureBarButton, findBar, checkLatest, installKind, sayHello, helloSt, ubBanners, ubOffer, installId, pb141: { pbFlight, pbInfo, csFlightNumber, pbOperator, pbLegNear, pbLegOfPts, pbRunways, fnOlderRows } }; } catch (_) { /* ignore */ }
   log('loaded v' + VERSION);
 
 })();

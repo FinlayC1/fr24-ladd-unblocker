@@ -127,6 +127,32 @@ function playback() {
     const t1 = Number(d.getElementById('txt-track-timestamp').dataset.timestamp);
     check('Play pressed: the flight moves on (the slider\'s thumb and progress with it), the button showing pause', t1 > t0 && d.getElementById('btn-control-playback').classList.contains('active') && parseInt(d.querySelector('#cnt-fight-progress-slider .thumb').style.left, 10) >= 0, [t0, t1]);
     d.getElementById('btn-control-playback').click();
+    // (1.4.4) the plane on the slider dragged: never taken for a drag of the page's own (the browser's "no drop" pointer)
+    const sl = d.getElementById('cnt-fight-progress-slider'), thumb = sl.querySelector('.thumb');
+    const fire = (el, type, C) => { const e = new (C || w.Event)(type, { bubbles: true, cancelable: true, button: 0 }); el.dispatchEvent(e); return e.defaultPrevented; };
+    check('the slider\'s plane dragged: no drag of the page\'s own (its picture, text selected) begun, nothing selected', fire(thumb, 'dragstart') && fire(thumb, 'selectstart') && fire(thumb, 'mousedown', w.MouseEvent) && thumb.getAttribute('draggable') === 'false' && sl.style.userSelect === 'none' && sl.style.touchAction === 'none');
+    // (1.4.4) the chart, as FR24's live page draws its "Speed & Altitude graph"
+    d.getElementById('btn-toggle-chart').click(); await sleep(50);
+    const ch = d.getElementById('cnt-chart'), sv = ch.querySelector('svg'), gsP = ch.querySelector('path.tl-g-gs'), alP = ch.querySelector('path.tl-g-alt');
+    const keys = [...ch.querySelectorAll('.tl-cl-legend .tl-cl-sq')].map(e => e.textContent), yg = [...ch.querySelectorAll('.tl-g-ygrid path')].map(p => p.getAttribute('d'));
+    const xg = [...ch.querySelectorAll('.tl-g-xgrid path')].map(p => p.getAttribute('stroke') + '/' + p.getAttribute('stroke-width')), labels = [...ch.querySelectorAll('.tl-g-labels text')].map(t => t.textContent);
+    check('the chart: FR24\'s live Speed & Altitude graph - its panel, its two keys, ground speed #ddba2f and altitude #81b5f0 as smooth lines of 2 px, three lines across (nought, half, top), a line down at each time marked, "UTC"',
+      !ch.classList.contains('hidden') && !!ch.querySelector('article.tl-cl-graph') && keys.join('|') === 'Barometric altitude|Ground speed' && gsP.getAttribute('stroke') === '#ddba2f' && alP.getAttribute('stroke') === '#81b5f0' && gsP.getAttribute('stroke-width') === '2' && / C /.test(gsP.getAttribute('d')) && / C /.test(alP.getAttribute('d')) &&
+      yg.length === 3 && yg[0] === `M 0 106.5 L ${sv.getAttribute('width')} 106.5` && yg[1] === `M 0 58.5 L ${sv.getAttribute('width')} 58.5` && yg[2] === `M 0 10.5 L ${sv.getAttribute('width')} 10.5` && xg.length > 0 && xg.length === labels.length && xg.every(x => x === '#6d6d6d/2') && labels.every(l => /^\d\d:[0-5]\d$/.test(l)) && [...sv.querySelectorAll('text')].some(t => t.textContent === 'UTC' && t.getAttribute('y') === '146'),
+      { keys, yg, xg: xg.length, labels, h: sv.getAttribute('height') });
+    // (FR3731 up to 30,000 ft here: Highcharts' scale for it 0 - 25,000 - 50,000 - its top three fifths up; its ground
+    // points at the foot)
+    const alD = alP.getAttribute('d').match(/-?\d+(?:\.\d+)?/g).map(Number), alYs = alD.filter((_, i) => i % 2 === 1);
+    check('... each line on its own scale from nought, as Highcharts makes it: 30,000 ft three fifths up (0 - 25,000 - 50,000), the ground at the foot', Math.abs(Math.min(...alYs) - 96 * (1 - 30000 / 50000)) < 0.5 && Math.abs(Math.max(...alYs) - 96) < 0.5, [Math.min(...alYs), Math.max(...alYs)]);
+    const mk = () => ['.tl-g-mgs', '.tl-g-malt'].map(k => ch.querySelector(k).getAttribute('visibility'));
+    check('... the moment played marked on both lines (a circle, a diamond)', mk().join() === 'visible,visible' && /A 6 6/.test(ch.querySelector('.tl-g-mgs').getAttribute('d')) && /L .* L .* L /.test(ch.querySelector('.tl-g-malt').getAttribute('d')));
+    ch.querySelector('.tl-cl-hc').dispatchEvent(new w.MouseEvent('mousemove', { clientX: 150, clientY: 40, bubbles: true }));
+    const tip = ch.querySelector('.tl-cl-gtip'), tipRows = [...tip.querySelectorAll('div')].map(r => [r.querySelector('.k').textContent, r.querySelector('.k').style.color, r.querySelector('.v').textContent]);
+    check('... the pointer over it: FR24\'s white box - the day and time ("Thursday, Nov 19, 15:31"), then "Ground speed:" and "Barometric altitude:" in their colours, with the figures in the main map\'s units',
+      tip.style.display === 'block' && /^Thursday, Nov 19, 15:\d\d$/.test(tip.querySelector('.h').textContent) && tipRows.length === 2 && tipRows[0][0] === 'Ground speed: ' && tipRows[0][1] === 'rgb(221, 186, 47)' && /^\d+ kt$/.test(tipRows[0][2]) && tipRows[1][0] === 'Barometric altitude: ' && tipRows[1][1] === 'rgb(129, 181, 240)' && /^[\d,]+ ft$/.test(tipRows[1][2]), { head: tip.querySelector('.h').textContent, tipRows });
+    ch.querySelector('.tl-cl-hc').dispatchEvent(new w.MouseEvent('mouseleave', { bubbles: false }));
+    check('... the pointer away: the box gone, the points back at the moment played', tip.style.display === 'none' && mk().join() === 'visible,visible');
+    d.getElementById('btn-toggle-chart').click();
     d.getElementById('btn-playback-control-close').click();
     check('closed: the panel hidden, the title bar back, the map away, the address as it was', d.getElementById('cnt-playback').classList.contains('hidden') && !d.querySelector('.section-header').classList.contains('hidden') && d.getElementById('cnt-data-map').style.display === 'none' && !w.location.hash && !r3.classList.contains('active'));
     const errs = w.__logs.filter(l => /^ERROR|TypeError|ReferenceError|classic page/.test(l));
@@ -138,22 +164,30 @@ function playback() {
   // Terrain); this script's kept ones over all (the trail tooltip back on))
   for (const signedIn of [false, true]) {
     const page = JSON.parse(JSON.stringify(AC_PAGE));
-    page.props.dispatcher = { accessToken: signedIn ? 'x' : null, settings: { map: { style: 'radar_style', brightness: 70, dayNightLine: true }, misc: { showTrailTooltip: false, hideAircraftAirportPhoto: false }, units: { altitude: 'm', aircraftSpeed: 'kmh' } } };
-    const ls = { settings: JSON.stringify({ map: { style: 'terrain' }, units: { altitude: 'ft' } }), 'tl.mx.settings': JSON.stringify({ misc: { showTrailTooltip: true } }) };
+    // (1.4.4: three pictures - the third for the phone layout, in a phone's browser as in the app)
+    page.props.photos.push({ url: 'https://cdn.jetphotos.com/full/5/3.jpg', link: 'https://www.jetphotos.com/photo/3', copyright: 'P3' });
+    page.props.dispatcher = { accessToken: signedIn ? 'x' : null, settings: { map: { style: 'radar_style', brightness: 70, dayNightLine: true, atc: 'green', navdata: 'navaid', oceanicTracks: true }, misc: { showTrailTooltip: false, hideAircraftAirportPhoto: false }, units: { altitude: 'm', aircraftSpeed: 'kmh' } } };
+    const ls = { settings: JSON.stringify({ map: { style: 'terrain' }, units: { altitude: 'ft' } }), 'tl.mx.settings': JSON.stringify({ misc: { showTrailTooltip: true } }), 'tl.mx.opacity': JSON.stringify({ atc: 60 }) };
     const w = makeWin('https://www.flightradar24.com/data/aircraft/ei-dcy', page, u => /flight-playback\.json\?flightId=42a444ba/.test(u) ? [10, 200, playback()] : null, { ls });
     const d = w.document;
     await until(() => d.querySelector('#content[data-tl-classic] #tbl-datatable tbody tr'), 20000);
     const label = (d.querySelector('#fr24_mapType button') || {}).textContent || '';
+    if (!signedIn) { const cps = d.querySelectorAll('.section-header .cnt-picture'); check('three pictures outside the app too: the old page\'s two side by side, the third for the phone layout', cps.length === 3 && cps[2].classList.contains('tl-pic3') && cps[2].style.display === 'none' && /3\.jpg/.test(cps[2].querySelector('img').src) && cps[1].style.display === '', cps.length); }
     d.getElementById('btn-playback-42a444ba').click();
     await until(() => /RYR70PX/.test(d.getElementById('txt-playback-header').textContent) && d.querySelector('#cnt-data-map .tl-cl-tiles img'), 20000);
     const init = w.__posted.find(m => m && m.__tweeksLadd === 'clMap' && m.op === 'init');
-    const want = signedIn ? { style: 'radar_style', brightness: 70, night: true, tip: true, alt: 'm', spd: 'kmh' } : { style: 'terrain', brightness: 70, night: true, tip: true, alt: 'ft', spd: 'kmh' };
+    // (1.4.4: its ATC boundaries (green), its navaids, its oceanic tracks - and this script's opacity of the boundaries)
+    const more = { atc: 'green', navdata: 'navaid', oceanic: true, atcOp: 60, chartsOp: 100 };
+    const want = Object.assign(signedIn ? { style: 'radar_style', brightness: 70, night: true, tip: true, alt: 'm', spd: 'kmh' } : { style: 'terrain', brightness: 70, night: true, tip: true, alt: 'ft', spd: 'kmh' }, more);
     const who = signedIn ? 'signed in (FR24 keeps its settings on its server: its page\'s)' : 'signed out (FR24\'s own kept ones over the page\'s)';
-    check(`the playback map, ${who}: the main map's style, brightness, day and night line, units - this script's kept trail tooltip over FR24's - sent to the map`, !!init && JSON.stringify(init.set) === JSON.stringify(want) && init.type === want.style, init && init.set);
+    check(`the playback map, ${who}: the main map's style, brightness, day and night line, units, ATC boundaries, charts, oceanic tracks - this script's kept trail tooltip and opacity over FR24's - sent to the map`, !!init && JSON.stringify(init.set) === JSON.stringify(want) && init.type === want.style, init && init.set);
     check('... the toolbar\'s style the main map\'s', label.trim() === (signedIn ? 'Radar (blue)' : 'Terrain'), label);
     // (Google's map not to be had here: the map drawn here, as the main map has it)
-    const tiles = [...d.querySelectorAll('#cnt-data-map .tl-cl-tiles img')].map(i => i.src), tl = d.querySelector('#cnt-data-map .tl-cl-tiles');
+    const imgs = [...d.querySelectorAll('#cnt-data-map .tl-cl-tiles img')], tl = d.querySelector('#cnt-data-map .tl-cl-tiles');
+    const tiles = imgs.map(i => i.src).filter(s => !/tiles\.flightradar24\.com/.test(s)), fr = imgs.filter(i => /tiles\.flightradar24\.com/.test(i.src));
     check('... the map drawn here: the nearest picture of that style, the main map\'s brightness on its tiles', tiles.length > 0 && tiles.every(s => signedIn ? /World_Dark_Gray/.test(s) : /World_Topo_Map/.test(s)) && tl.style.filter === 'brightness(70%)', [tiles[0], tl.style.filter]);
+    const nav = fr.filter(i => /\/navaid\/\d+\/\d+\/\d+\/tile\.png$/.test(i.src)), atc = fr.filter(i => /\/atc_boundaries_green\/\d+\/\d+\/\d+\/tile\.png$/.test(i.src));
+    check('... with FR24\'s own navaids and green ATC boundaries over it (its tile server), the boundaries at 60 %', nav.length > 0 && atc.length === nav.length && atc.every(i => i.style.opacity === '0.6') && nav.every(i => !i.style.opacity) && Number(atc[0].style.zIndex) > Number(nav[0].style.zIndex), { nav: nav.length, atc: atc.length, src: fr[0] && fr[0].src });
     if (!signedIn) {
       // (the trail as FR24's: the line see-through as one, its dots their own colour - none black)
       const g = d.querySelector('#cnt-data-map .tl-cl-over g[opacity]'), dots = [...d.querySelectorAll('#cnt-data-map .tl-cl-over circle')];
@@ -162,12 +196,12 @@ function playback() {
       w.localStorage.setItem('settings', JSON.stringify({ map: { style: 'roadmap', brightness: 90 } }));
       d.getElementById('btn-playback-42a444ba').click();
       await until(() => [...d.querySelectorAll('#cnt-data-map .tl-cl-tiles img')].some(i => /World_Street_Map/.test(i.src)), 15000);
-      const tiles1 = [...d.querySelectorAll('#cnt-data-map .tl-cl-tiles img')].map(i => i.src);
+      const tiles1 = [...d.querySelectorAll('#cnt-data-map .tl-cl-tiles img')].map(i => i.src).filter(s => !/tiles\.flightradar24\.com/.test(s));
       check('... the settings read again at the next Play (the main map\'s style changed: its picture, its brightness)', tiles1.length > 0 && tiles1.every(s => /World_Street_Map/.test(s)) && tl.style.filter === 'brightness(90%)', [tiles1[0], tl.style.filter]);
       // (the toolbar's style: for this page only - FR24's main map not changed, nothing kept)
       d.querySelector('#fr24_mapType a[data-value="satellite"]').dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
       await sleep(50);
-      const tiles2 = [...d.querySelectorAll('#cnt-data-map .tl-cl-tiles img')].map(i => i.src);
+      const tiles2 = [...d.querySelectorAll('#cnt-data-map .tl-cl-tiles img')].map(i => i.src).filter(s => !/tiles\.flightradar24\.com/.test(s));
       check('... the toolbar\'s style taken for this page (the map\'s pictures), nothing kept', tiles2.length > 0 && tiles2.every(s => /World_Imagery/.test(s)) && w.localStorage.getItem('tl.classic.maptype') === null && JSON.parse(w.localStorage.getItem('settings')).map.style === 'roadmap', tiles2[0]);
     }
     const errs = w.__logs.filter(l => /^ERROR|TypeError|ReferenceError|classic page/.test(l));

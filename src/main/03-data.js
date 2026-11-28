@@ -361,6 +361,49 @@
     const p = tr.pts.slice(0, 20000).map(x => [x.t, Math.round(x.lat * 1e5) / 1e5, Math.round(x.lon * 1e5) / 1e5, fin(x.alt) ? x.alt : null, fin(x.gs) ? x.gs : null, fin(x.trk) ? x.trk : null, x.gnd ? 1 : 0]);
     monPost('/fr24track', { v: 1, fid, m, p }).catch(() => { fr24TrackSent.delete(fid); });
   }
+  // ---- (1.4.4) FR24's live trail of a flight - every point its map draws (page.js trailFull) ----------------------------
+  // From FR24's follow stream: the flight open on its map, and one the player opens of the last day (asked through the
+  // page). The player draws it; the monitor keeps it (it takes it where its own positions of the flight agree) - again as
+  // it grows (twenty points, five minutes on) and once it is down; 90 an hour from here at most (the monitor takes 120
+  // an hour from one address).
+  const fr24Full = new Map();     // FR24's id (number) -> { pts, m, gnd, at }
+  const fullWait = new Map(); let fullSeq = 0;
+  function onTrailFull(d) {
+    const id = Number(d && d.id) || 0, raw = Array.isArray(d && d.pts) ? d.pts : [];
+    const pts = raw.filter(p => p && fin(p.t) && fin(p.lat) && fin(p.lon) && Math.abs(p.lat) <= 90 && Math.abs(p.lon) <= 180).map(p => ({ t: p.t, lat: p.lat, lon: p.lon, alt: fin(p.alt) && p.alt > 0 ? p.alt : 0, gnd: !(fin(p.alt) && p.alt > 0), gs: fin(p.gs) ? p.gs : null, trk: fin(p.trk) ? p.trk : null }));
+    if (id > 0 && pts.length >= 2) {
+      const prev = fr24Full.get(id), by = new Map();
+      for (const p of (prev ? prev.pts : []).concat(pts)) by.set(p.t, p);
+      const m = Object.assign({}, prev ? prev.m : {}); for (const k of ['hex', 'reg', 'cs', 'type']) { const v = clean((d.m || {})[k] || ''); if (/^[A-Za-z0-9-]{1,16}$/.test(v)) m[k] = k === 'hex' ? v.toLowerCase() : v.toUpperCase(); }
+      fr24Full.delete(id); fr24Full.set(id, { pts: [...by.values()].sort((a, b) => a.t - b.t), m, gnd: !!d.gnd, at: now() });
+      while (fr24Full.size > 40) fr24Full.delete(fr24Full.keys().next().value);
+      fr24LiveSend(id);
+    }
+    const key = d && typeof d.key === 'string' ? d.key : '', f = key ? fullWait.get(key) : null;
+    if (typeof f === 'function') f();
+  }
+  const liveSent = new Map(); let liveSentAt = [];
+  function fr24LiveSend(id) {
+    const e = fr24Full.get(id); if (!e || e.pts.length < 2 || !monUp()) return;
+    const fid = id.toString(16), o = liveSent.get(fid), nowMs = now(), last = e.pts[e.pts.length - 1], ended = e.gnd || nowS() - last.t > 1200;
+    if (o && !(ended && !o.ended) && (nowMs - o.at < 300000 || e.pts.length - o.n < 20)) return;
+    liveSentAt = liveSentAt.filter(t => nowMs - t < 3600e3); if (liveSentAt.length >= 90) return;
+    liveSentAt.push(nowMs); liveSent.set(fid, { n: e.pts.length, at: nowMs, ended }); if (liveSent.size > 500) liveSent.delete(liveSent.keys().next().value);
+    const p = e.pts.slice(-20000).map(x => [x.t, Math.round(x.lat * 1e5) / 1e5, Math.round(x.lon * 1e5) / 1e5, fin(x.alt) ? x.alt : null, fin(x.gs) ? x.gs : null, fin(x.trk) ? x.trk : null, 0]);
+    monPost('/fr24track', { v: 1, fid, m: Object.assign({}, e.m), p }).catch(() => { liveSent.delete(fid); });
+  }
+  // (a flight's live trail: the one here if it is fresh or the flight is down, else asked of FR24 through the page -
+  // whatever there is after ms)
+  function fr24LiveTrail(fid, ms) {
+    const id = parseInt(String(fid || ''), 16); if (!(id > 0) || id > 0xffffffff) return Promise.resolve(null);
+    const have = fr24Full.get(id);
+    if (have && (have.gnd || now() - have.at < 120000)) return Promise.resolve(have);
+    return new Promise(res => {
+      const key = 'l' + (++fullSeq), done = () => { clearTimeout(t); fullWait.delete(key); res(fr24Full.get(id) || null); }, t = setTimeout(done, ms || 6000);
+      fullWait.set(key, done);
+      postToPage('needTrail', { id, key });
+    });
+  }
   let osmCache = null, osmSaveT = 0; const osmWaiters = new Map();
   const osmKey = (lat, lon) => lat.toFixed(3) + ',' + lon.toFixed(3);
   function osmStore() { if (!osmCache) { const kv = store.kvGet('osm2') || {}; osmCache = new Map(Object.entries(kv)); } return osmCache; }

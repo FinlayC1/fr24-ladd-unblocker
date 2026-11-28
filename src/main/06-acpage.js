@@ -33,9 +33,9 @@
   // one row, exactly as FR24 renders its own (responsive block for phones + the desktop cells)
   function logRowHtml(o) {
     const { t0, tz, tzTo, flight, dur, stdTs, atdTs, staTs, color, statusPrefix, statusTs, statusText, from, to, btn } = o;
-    const estT = o.estTitle ? ` title="${esc(o.estTitle)}"` : '';
+    const estT = o.estTitle ? ` title="${esc(o.estTitle)}"` : '', scT = o.schedTitle ? ` title="${esc(o.schedTitle)}"` : '';
     const td = (ts, off) => `data-timestamp="${ts || ''}" data-offset="${ts ? off : ''}"`;
-    return `<tr class=" data-row tl-adsb-row${o.cls ? ' ' + o.cls : ''}" data-timestamp="${t0}"><td class="visible-xs visible-sm"><div class="row table-row-responsive"><div class="col-xs-3"><div class="row"><i class="fa fa-plane"></i> ${o.flightMob || flight} </div><div class="row" data-offset="${tz}" data-timestamp="${t0}" data-time-format="DD MMM YYYY" data-prefix="&lt;i class=&quot;fa fa-calendar&quot;&gt;&lt;/i&gt; "><i class="fa fa-calendar"></i> ${fmtLocal(t0, tz, true)}</div><div class="row"><i class="fa fa-clock-o"></i> ${dur} </div><div class="row" ${td(statusTs, tzTo)} data-prefix="${esc(statusPrefix)}">${esc(statusText)}</div></div><div class="col-xs-1 col-state"><div class="state-block ${color}"></div></div><div class="col-xs-8"><div class="row"><div class="col-xs-4"><p><label>STD</label> <span class="details" ${td(stdTs, tz)}>${stdTs ? fmtLocal(stdTs, tz) : ' — '}</span></p></div><div class="col-xs-4"><p><label>ATD</label> <span class="details" ${td(atdTs, tz)}>${atdTs ? fmtLocal(atdTs, tz) : ' — '}</span></p></div><div class="col-xs-4"><p><label>STA</label> <span class="details" ${td(staTs, tzTo)}>${staTs ? fmtLocal(staTs, tzTo) : ' — '}</span> </p></div></div><p><label>FROM</label> <span class="details">${from.mob}</span></p><p><label>TO</label> <span class="details">${to.mob}</span></p></div></div></td><td class="w40 hidden-xs hidden-sm">&nbsp;</td><td class="hidden-xs hidden-sm" data-offset="${tz}" data-timestamp="${t0}" data-time-format="DD MMM YYYY">${fmtLocal(t0, tz, true)}</td> <td title="${from.title}" class="text-center-sm hidden-xs hidden-sm">${from.desk}</td> <td title="${to.title}" class="text-center-sm hidden-xs hidden-sm">${to.desk}</td> <td class="hidden-xs hidden-sm"> ${flight} </td><td class="hidden-xs hidden-sm">${dur}</td><td class="hidden-xs hidden-sm" ${td(stdTs, tz)}>${stdTs ? fmtLocal(stdTs, tz) : ' — '}</td><td class="hidden-xs hidden-sm" ${td(atdTs, tz)}${o.atdEst ? estT : ''}>${atdTs ? (o.atdEst ? '~' : '') + fmtLocal(atdTs, tz) : ' — '}</td> <td class="hidden-xs hidden-sm" ${td(staTs, tzTo)}>${staTs ? fmtLocal(staTs, tzTo) : ' — '}</td> <td class="hidden-xs hidden-sm"><div class="state-block ${color}"></div></td><td class="hidden-xs hidden-sm" data-prefix="${esc(statusPrefix)}" ${td(statusTs, tzTo)}${o.onEst ? estT : ''}>${esc(statusText)}</td><td class="text-right hidden-xs hidden-sm"> ${btn} </td><td class="w40 hidden-xs hidden-sm">&nbsp;</td></tr>`;
+    return `<tr class=" data-row tl-adsb-row${o.cls ? ' ' + o.cls : ''}" data-timestamp="${t0}"><td class="visible-xs visible-sm"><div class="row table-row-responsive"><div class="col-xs-3"><div class="row"><i class="fa fa-plane"></i> ${o.flightMob || flight} </div><div class="row" data-offset="${tz}" data-timestamp="${t0}" data-time-format="DD MMM YYYY" data-prefix="&lt;i class=&quot;fa fa-calendar&quot;&gt;&lt;/i&gt; "><i class="fa fa-calendar"></i> ${fmtLocal(t0, tz, true)}</div><div class="row"><i class="fa fa-clock-o"></i> ${dur} </div><div class="row" ${td(statusTs, tzTo)} data-prefix="${esc(statusPrefix)}">${esc(statusText)}</div></div><div class="col-xs-1 col-state"><div class="state-block ${color}"></div></div><div class="col-xs-8"><div class="row"><div class="col-xs-4"><p><label>STD</label> <span class="details" ${td(stdTs, tz)}${stdTs ? scT : ''}>${stdTs ? fmtLocal(stdTs, tz) : ' — '}</span></p></div><div class="col-xs-4"><p><label>ATD</label> <span class="details" ${td(atdTs, tz)}>${atdTs ? fmtLocal(atdTs, tz) : ' — '}</span></p></div><div class="col-xs-4"><p><label>STA</label> <span class="details" ${td(staTs, tzTo)}${staTs ? scT : ''}>${staTs ? fmtLocal(staTs, tzTo) : ' — '}</span> </p></div></div><p><label>FROM</label> <span class="details">${from.mob}</span></p><p><label>TO</label> <span class="details">${to.mob}</span></p></div></div></td><td class="w40 hidden-xs hidden-sm">&nbsp;</td><td class="hidden-xs hidden-sm" data-offset="${tz}" data-timestamp="${t0}" data-time-format="DD MMM YYYY">${fmtLocal(t0, tz, true)}</td> <td title="${from.title}" class="text-center-sm hidden-xs hidden-sm">${from.desk}</td> <td title="${to.title}" class="text-center-sm hidden-xs hidden-sm">${to.desk}</td> <td class="hidden-xs hidden-sm"> ${flight} </td><td class="hidden-xs hidden-sm">${dur}</td><td class="hidden-xs hidden-sm" ${td(stdTs, tz)}${stdTs ? scT : ''}>${stdTs ? fmtLocal(stdTs, tz) : ' — '}</td><td class="hidden-xs hidden-sm" ${td(atdTs, tz)}${o.atdEst ? estT : ''}>${atdTs ? (o.atdEst ? '~' : '') + fmtLocal(atdTs, tz) : ' — '}</td> <td class="hidden-xs hidden-sm" ${td(staTs, tzTo)}${staTs ? scT : ''}>${staTs ? fmtLocal(staTs, tzTo) : ' — '}</td> <td class="hidden-xs hidden-sm"><div class="state-block ${color}"></div></td><td class="hidden-xs hidden-sm" data-prefix="${esc(statusPrefix)}" ${td(statusTs, tzTo)}${o.onEst ? estT : ''}>${esc(statusText)}</td><td class="text-right hidden-xs hidden-sm"> ${btn} </td><td class="w40 hidden-xs hidden-sm">&nbsp;</td></tr>`;
   }
   // (1.2.4) a leg's Play: FR24's own button, as its own rows have it - FR24's page script plays the flight in place, in the
   // page's own player (map, slider, figures, graph), asking FR24 for it: page.js answers with its track as kept (06-pbpage).
@@ -66,7 +66,7 @@
     // (1.4.3: FR24's scheduled times of it, kept by the monitor - the leg's own (a flight number's rows), else its number's)
     const sc = l.std || l.sta ? { std: l.std || 0, sta: l.sta || 0 } : schedOfLeg(l, l.fn || fn);
     return logRowHtml({ t0: l.tStart, tz, tzTo, flight: ac ? acDesk || '—' : fnDesk || (cs ? `(${esc(cs)})` : '—'), flightMob: ac ? acMob || '—' : '', dur: (flown ? (onEst || offEst ? '~' : '') + durStr(flown) : '—') + (l.laps > 1 ? ` · ${l.laps} laps` : ''),
-      stdTs: (sc && sc.std) || 0, atdTs: tOff, staTs: (sc && sc.sta) || 0, color: landed ? 'green' : 'gray', atdEst: offEst, onEst, estTitle: 'reckoned from the nearest position heard (no receiver heard this part)',
+      stdTs: (sc && sc.std) || 0, atdTs: tOff, staTs: (sc && sc.sta) || 0, schedTitle: sc && sc.inferred ? `From ${l.fn || fn}'s timetable on Flightradar24 this season (LADD unblocker)` : '', color: landed ? 'green' : 'gray', atdEst: offEst, onEst, estTitle: 'reckoned from the nearest position heard (no receiver heard this part)',
       statusPrefix: landed && tOn ? (onEst ? 'Landed ~' : 'Landed ') : '', statusTs: tOn || 0, statusText: landed ? (tOn ? `Landed ${onEst ? '~' : ''}${fmtLocal(tOn, tzTo)}` : 'Landed · time unknown') : (l.ended ? 'Landed (airport unknown)' : 'Unknown'),
       from: siteFrom ? SITE_CELLS : apCells(from, l.from && l.from.conf), to: siteTo ? SITE_CELLS : apCells(to, l.to && l.to.conf),
       btn: playCellHtml(l, hex, ac && ac.reg ? ac.reg : reg, flown) });
@@ -236,28 +236,13 @@
     const ts = d && fin(+d.ts) && +d.ts > 1e9 ? Math.round(+d.ts) : 0;
     if (!/^[0-9a-f]{1,12}$/.test(fid) && !PB_SYN.test(fid)) { postToPage('trackFileGot', { rid, ok: false }); return; }
     let pts = [], cs = '', desc = '';
-    if (!PB_SYN.test(fid)) try {
-      const j = await fr24PbJson(fid, ts || nowS(), { priority: true, timeout: 20000 });
-      try { fr24TrackSend(fid, fr24PbParse(j)); } catch (e) { /* not sent */ }
-      const fl = j && j.result && j.result.response && j.result.response.data && j.result.response.data.flight, tr = fl && fl.track;
-      for (const p of Array.isArray(tr) ? tr : []) {
-        if (!p || !fin(p.latitude) || !fin(p.longitude) || !fin(p.timestamp)) continue;
-        pts.push({ t: p.timestamp, lat: p.latitude, lon: p.longitude, alt: p.altitude && fin(p.altitude.feet) ? p.altitude.feet : null, gs: p.speed && fin(p.speed.kts) ? p.speed.kts : null, trk: fin(p.heading) ? p.heading : null });
-      }
-      const idn = fl && fl.identification; cs = clean((idn && (idn.callsign || (idn.number && idn.number.default))) || '');
-      if (pts.length) desc = 'Track from Flightradar24.';
-    } catch (e) { /* FR24's track not there: the monitor's */ }
-    if (!pts.length && !PB_SYN.test(fid) && await monReady()) {
-      try {
-        const j = await monGet('/fr24raw?f=' + fid + (ts ? '&t=' + ts : ''), { timeout: 20000 }), C = (j && j.cols) || [], at = k => C.indexOf(k);
-        for (const r of Array.isArray(j && j.p) ? j.p : []) {
-          if (!Array.isArray(r) || !fin(r[0]) || !fin(r[1]) || !fin(r[2])) continue;
-          const alt = r[at('alt')];
-          pts.push({ t: r[0], lat: r[1], lon: r[2], alt: fin(alt) ? alt : null, gnd: r[at('gnd')] === 1, gs: fin(r[at('gs')]) ? r[at('gs')] : null, trk: fin(r[at('trk')]) ? r[at('trk')] : null });
-        }
-        if (!cs && j && j.m) cs = clean(j.m.cs || j.m.reg || '');
-        if (pts.length) desc = 'Track from Flightradar24 as kept by the LADD unblocker\'s monitor (with public ADS-B where a browser added it).';
-      } catch (e) { /* none kept */ }
+    // (1.4.4: FR24's track wherever it is - the monitor's, FR24's live trail, FR24's playback - asked at once: 06-pbpage
+    // pbFr24Track; 1.4.3 asked FR24, up to 20 s, then the monitor, up to 20 s more)
+    if (!PB_SYN.test(fid)) {
+      const tk = await pbFr24Track(fid, ts).catch(() => ({ pts: [], m: {} }));
+      pts = (tk.pts || []).map(p => ({ t: p.t, lat: p.lat, lon: p.lon, alt: p.gnd ? 0 : fin(p.alt) ? p.alt : null, gnd: !!p.gnd, gs: fin(p.gs) ? p.gs : null, trk: fin(p.trk) ? p.trk : null }));
+      const m = tk.m || {}; cs = clean(m.cs || m.fn || m.reg || '');
+      if (pts.length) desc = tk.fl || (tk.whole && !tk.sp) ? 'Track from Flightradar24.' : 'Track from Flightradar24 as kept by the LADD unblocker\'s monitor (with public ADS-B where a browser added it).';
     }
     // (a flight FR24 and the monitor have no track of - one of a log rebuilt here: its public ADS-B record, as its playback
     // page has it - 06-pbpage)
@@ -790,10 +775,21 @@
         if (nm && sp && (sp.dataset.tlVal || /^private owner$/i.test(clean(sp.textContent)))) setField('AIRLINE', nm, 'Registered owner / operator (LADD unblocker)', true);
       }
       const sh = document.querySelector('.section-header'), right = sh && sh.children[1] && sh.children[1].querySelector('.row');
-      const photos = (hx.photos || []).slice(0, 2);
+      // (1.4.4: three - the phone layout (06-phone) shows three, as FR24's own pages for a phone; the old page two side
+      // by side, the third not shown there)
+      const photos = (hx.photos || []).slice(0, 3);
       if (right && photos.length && (right.dataset.tlPhotos || '') !== photos.map(p => p.large).join('|') && !right.querySelector('.cnt-picture:not(.tl-ac-photo)')) {
-        right.innerHTML = photos.map(cleanPhoto).map(p => `<div class="col-xs-6 n-p cnt-picture tl-ac-photo"><span class="label">${p.credit ? '© ' + esc(p.credit) + ' | ' : ''}${esc(p.source || '')} </span><a href="${esc(p.link || p.large)}" target="_blank" rel="noopener noreferrer"><img alt="A picture of ${esc(reg)}" class="img-responsive" referrerpolicy="no-referrer" src="${esc(p.large || p.medium)}" title="Open this aircraft picture in new window"></a></div>`).join(' ');
+        right.innerHTML = photos.map(cleanPhoto).map((p, i) => `<div class="col-xs-6 n-p cnt-picture tl-ac-photo${i > 1 ? ' tl-pic3" style="display:none' : ''}"><span class="label">${p.credit ? '© ' + esc(p.credit) + ' | ' : ''}${esc(p.source || '')} </span><a href="${esc(p.link || p.large)}" target="_blank" rel="noopener noreferrer"><img alt="A picture of ${esc(reg)}" class="img-responsive" referrerpolicy="no-referrer" src="${esc(p.large || p.medium)}" title="Open this aircraft picture in new window"></a></div>`).join(' ');
         right.dataset.tlPhotos = photos.map(p => p.large).join('|');
+      } else if (right && photos.length && right.querySelector('.cnt-picture:not(.tl-ac-photo)')) {
+        // (FR24's own pictures, fewer than three: the next of this script's that is not one of them, the third)
+        // (one of FR24's own at another size not taken for another: told apart by its page (JetPhotos' photo number) too)
+        const have = [...right.querySelectorAll('.cnt-picture img')].map(i => i.getAttribute('src') || ''), shown = right.querySelectorAll('.cnt-picture').length;
+        const num = u => (/\/photo\/(\d+)/.exec(String(u || '')) || [])[1] || '', links = [...right.querySelectorAll('.cnt-picture a')].map(a => num(a.getAttribute('href'))).filter(Boolean);
+        const more = photos.map(cleanPhoto).find(p => p.large && !have.some(h => h === p.large || h === p.medium || (p.id && h.includes(String(p.id)))) && !(num(p.link) && links.includes(num(p.link))));
+        if (shown < 3 && more && !right.querySelector('.tl-ac-photo')) {
+          right.insertAdjacentHTML('beforeend', `<div class="col-xs-6 n-p cnt-picture tl-ac-photo tl-pic3" style="display:none"><span class="label">${more.credit ? '© ' + esc(more.credit) + ' | ' : ''}${esc(more.source || '')} </span><a href="${esc(more.link || more.large)}" target="_blank" rel="noopener noreferrer"><img alt="" class="img-responsive" src="${esc(more.large)}"></a></div>`);
+        }
       }
     } catch (e) { log('aircraft header', e); }
   }

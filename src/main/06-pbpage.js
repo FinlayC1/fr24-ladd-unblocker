@@ -103,23 +103,47 @@
       return { pts, m: (j && j.m) || {}, sp: !!(j && j.sp) };
     } catch (e) { return { pts: [], m: {} }; }
   }
-  // (1.4.3) FR24's own whole track of its flight, where the monitor has only its scans' points of it (or none) and FR24 still
-  // plays it (its week): asked of FR24 as its own player asks it, sent to the monitor to keep, and put with the monitor's -
-  // each second once, FR24's playback's point first
+  // (1.4.4) A flight's FR24 track, as soon as it can be had. The monitor's (FR24's trail kept as the flight came down, its
+  // playback, browsers' copies, the scans' points), this browser's copy of FR24's live trail (a flight of the last day:
+  // FR24's follow stream, every point its map draws - asked through the page) and FR24's playback (its week) asked at once:
+  // 1.4.3 asked the monitor (up to 20 s), then FR24 (up to 15 s), one after the other. The monitor's whole track is played
+  // as soon as it is in, with what else is in by then; else everything that comes in its time. Each second once: FR24's
+  // playback's point first, a figure it lacks from the others'. FR24's playback goes to the monitor to keep where the
+  // monitor had only the scans' points of it (or none); the live trail goes as it comes (03-data fr24LiveSend).
   const PB_WEEK = 7.5 * 86400;
-  async function pbFr24Whole(fid, t, r) {
-    r = r || { pts: [], m: {} };
-    if (r.pts.length && !r.sp) return r;
-    const t0 = r.pts.length ? r.pts[0].t : t;
-    if (!(t0 > 0) || nowS() - t0 > PB_WEEK) return r;
-    let tr = null; try { tr = fr24PbParse(await fr24PbJson(fid, t0, { priority: true, timeout: 15000 })); } catch (e) { tr = null; }
-    if (!tr || tr.pts.length < 2) return r;
-    try { fr24TrackSend(fid, tr); } catch (e) { /* not sent */ }
-    const by = new Map(); for (const p of r.pts) by.set(p.t, p); for (const p of tr.pts) by.set(p.t, Object.assign({}, by.get(p.t) || {}, p));
-    const fl = tr.fl || {}, idn = fl.identification || {}, ac = fl.aircraft || {}, ap = fl.airport || {}, code = x => clean((x && x.code && (x.code.iata || x.code.icao)) || '');
-    const m = Object.assign({ cs: clean(idn.callsign || ''), fn: clean((idn.number && idn.number.default) || ''), reg: clean((ac.identification && ac.identification.registration) || ''), hex: clean((ac.identification && ac.identification.modes) || '').toLowerCase(), type: clean((ac.model && ac.model.code) || ''), from: code(ap.origin), to: code(ap.destination) }, r.m || {});
+  function pbFr24Merge(lists) {
+    const by = new Map(), has = v => v !== null && v !== undefined && v !== '';
+    for (const L of lists) for (const p of L || []) {
+      if (!p || !fin(p.t) || !fin(p.lat) || !fin(p.lon)) continue;
+      const o = by.get(p.t); if (!o) { by.set(p.t, Object.assign({}, p)); continue; }
+      for (const k of Object.keys(p)) if (has(p[k]) && !has(o[k])) o[k] = p[k];
+    }
+    return [...by.values()].sort((a, b) => a.t - b.t);
+  }
+  function pbFr24Meta(tr) {
+    const fl = (tr && tr.fl) || {}, idn = fl.identification || {}, ac = fl.aircraft || {}, ap = fl.airport || {}, code = x => clean((x && x.code && (x.code.iata || x.code.icao)) || '');
+    const m = { cs: clean(idn.callsign || ''), fn: clean((idn.number && idn.number.default) || ''), reg: clean((ac.identification && ac.identification.registration) || ''), hex: clean((ac.identification && ac.identification.modes) || '').toLowerCase(), type: clean((ac.model && ac.model.code) || ''), from: code(ap.origin), to: code(ap.destination) };
     for (const k of Object.keys(m)) if (!m[k]) delete m[k];
-    return { pts: [...by.values()].sort((a, b) => a.t - b.t), m, sp: false, whole: true };
+    return m;
+  }
+  async function pbFr24Track(fid, t, o) {
+    o = o || {}; fid = String(fid || '').toLowerCase();
+    if (!/^[0-9a-f]{1,12}$/.test(fid)) return { pts: [], m: {} };
+    const tt = t > 1e9 ? t : 0, age = tt ? nowS() - tt : 0;
+    const monP = pbRaw(fid, tt);
+    const liveP = !tt || age < 86400 ? fr24LiveTrail(fid, o.liveMs || 6000).catch(() => null) : Promise.resolve(null);
+    // (o.anyAge: asked whatever its age - the old pages' player always asked FR24, which plays a paid account more than a week)
+    const pbP = !tt || age < PB_WEEK || o.anyAge ? fr24PbJson(fid, tt || nowS(), { priority: true, timeout: o.pbMs || 12000 }).then(j => fr24PbParse(j)).catch(() => null) : Promise.resolve(null);
+    Promise.all([monP, pbP]).then(([r, tr]) => { if (tr && tr.pts.length >= 2 && (r.sp || r.pts.length < 2)) fr24TrackSend(fid, tr); }).catch(() => {});
+    const r = await monP;
+    const grace = (p, ms) => Promise.race([p, sleep(ms).then(() => null)]);
+    const whole = r.pts.length >= 2 && !r.sp;
+    // (the old page's panel wants FR24's own figures of the flight - its average time, its picture: a little longer for them)
+    const [lv, tr] = whole ? await Promise.all([grace(liveP, 300), grace(pbP, o.meta ? 2500 : 300)]) : await Promise.all([liveP, pbP]);
+    const lvOk = lv && lv.pts && lv.pts.length >= 2, trOk = tr && tr.pts && tr.pts.length >= 2;
+    if (!lvOk && !trOk) return r;
+    const m = Object.assign({}, lvOk ? lv.m : {}, r.m || {}, trOk ? pbFr24Meta(tr) : {});
+    return { pts: pbFr24Merge([trOk ? tr.pts : null, r.pts, lvOk ? lv.pts : null]), m, sp: false, whole: true, fl: trOk ? tr.fl || null : null };
   }
   // (the public ADS-B record of the days from t0 to t1, as the engine's points: adsb.lol's - and airplanes.live's for a
   // day gone, filling adsb.lol's holes)
@@ -152,12 +176,14 @@
     let list = [];
     try { const j = await monGet(`/fr24of?hex=${hex}&t0=${Math.round(t0)}&t1=${Math.round(t1)}`, { timeout: 12000 }); list = Array.isArray(j && j.list) ? j.list : []; } catch (e) { return []; }
     const by = new Map(); let most = 0;
-    for (const x of list.filter(x => x && /^[0-9a-f]{1,12}$/.test(String(x.fid || ''))).slice(0, 4)) {
-      // (1.4.3: each FR24 flight of it then as FR24's whole track, within FR24's week - the scans' points otherwise)
-      const r = await pbFr24Whole(String(x.fid), fin(x.t0) ? x.t0 : t0, await pbRaw(String(x.fid), fin(x.t0) ? x.t0 : t0));
-      let n = 0; for (const p of r.pts) if (p.t >= t0 && p.t <= t1 && !by.has(p.t)) { by.set(p.t, p); n++; }
+    // (1.4.3: each FR24 flight of it then as FR24's whole track, within FR24's week - the scans' points otherwise; 1.4.4:
+    // all at once)
+    const xs = list.filter(x => x && /^[0-9a-f]{1,12}$/.test(String(x.fid || ''))).slice(0, 4);
+    const rs = await Promise.all(xs.map(x => pbFr24Track(String(x.fid), fin(x.t0) ? x.t0 : t0).catch(() => ({ pts: [], m: {} }))));
+    xs.forEach((x, i) => {
+      const r = rs[i]; let n = 0; for (const p of r.pts) if (p.t >= t0 && p.t <= t1 && !by.has(p.t)) { by.set(p.t, p); n++; }
       if (metaOut && n > most && r.m) { most = n; Object.assign(metaOut, r.m, { fid: String(x.fid) }); }
-    }
+    });
     return [...by.values()].sort((p, q) => p.t - q.t);
   }
   // ---- (1.4.1) what FR24's player names a flight by: its flight number, its airline (or the aircraft's operator / owner)
@@ -246,19 +272,74 @@
   }
   // (a row's leg - its FR24 id, its times, its airports - under flight number fn: { std, sta } or null)
   function schedOfLeg(l, fn) {
-    const m = fn && fnSchedMemo.get(clean(fn).toUpperCase()); if (!m || !m.list.length || !l) return null;
-    const fid = String(l.fid || '').toLowerCase();
-    let s = fid ? m.list.find(x => x.fid === fid) : null;
+    const m = fn && fnSchedMemo.get(clean(fn).toUpperCase()), own = fn ? fr24RowScheds(fn) : [];
+    if (!l || ((!m || !m.list.length) && !own.length)) return null;
+    const list = m ? m.list : [], fid = String(l.fid || '').toLowerCase();
+    let s = fid ? list.find(x => x.fid === fid) || own.find(x => x.fid === fid) : null;
     if (!s) {
       const off = l.tOff || l.tStart, on = l.tOn || (l.ended ? l.tEnd : 0), from = l.from && l.from.id, to = l.to && l.to.id;
       let bd = 3 * 3600 + 1;
-      for (const x of m.list) {
+      for (const x of list.concat(own)) {
         if ((x.from && from && x.from !== from) || (x.to && to && x.to !== to)) continue;
         const d = x.std && off ? Math.abs(x.std - off) : x.sta && on ? Math.abs(x.sta - on) : Infinity;
         if (d < bd) { bd = d; s = x; }
       }
     }
-    return s ? { std: s.std || 0, sta: s.sta || 0 } : null;
+    return s ? { std: s.std || 0, sta: s.sta || 0 } : (schedInfer(l, list.concat(own)) || null);
+  }
+  // ---- (1.4.4) a row FR24's kept times do not reach (the monitor keeps them from 1.4.3 on, its boards' week before
+  // that): its scheduled times from the flight number's timetable. An airline's timetable is in local time and holds for
+  // an IATA season (the last Sunday of March to the last Saturday of October, the rest of the year): the same number on
+  // the same route in the same season leaves at the same local time - the same day of the week first, else the nearest
+  // day. Taken only where the row's own take-off fits it (half an hour before to three hours after); the arrival by the
+  // timetable's time between its two. FR24's own rows of the aircraft (its week) count as well as the monitor's
+  // (a zone's offset from UTC at t, s - kept by the hour: a log of a year's rows asks it hundreds of thousands of times)
+  const tzFmt = new Map(), tzOffMemo = new Map();
+  function tzOffAt(t, tz) {
+    if (!tz || !fin(t)) return 0;
+    const k = tz + '|' + Math.floor(t / 3600), c = tzOffMemo.get(k); if (c !== undefined) return c;
+    let f = tzFmt.get(tz);
+    if (f === undefined) { try { f = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }); } catch (e) { f = null; } tzFmt.set(tz, f); }
+    let off = 0;
+    if (f) { try { const p = {}, h = Math.floor(t / 3600) * 3600; for (const x of f.formatToParts(new Date(h * 1000))) p[x.type] = +x.value; off = Math.round((Date.UTC(p.year, p.month - 1, p.day, p.hour % 24, p.minute, p.second) / 1000 - h) / 60) * 60; } catch (e) { off = 0; } }
+    tzOffMemo.set(k, off); if (tzOffMemo.size > 50000) tzOffMemo.clear();
+    return off;
+  }
+  // (the IATA season a moment is in: 'S2026' the summer, 'W2026' the winter that starts that October - from 01:00 UTC of
+  // the last Sunday of March and of October)
+  const seasonMemo = new Map();
+  function iataSeason(t) {
+    const y = new Date(t * 1000).getUTCFullYear();
+    let b = seasonMemo.get(y);
+    if (!b) { const lastSun = m => { const d = new Date(Date.UTC(y, m + 1, 0)); return Date.UTC(y, m, d.getUTCDate() - d.getUTCDay(), 1) / 1000; }; b = [lastSun(2), lastSun(9)]; seasonMemo.set(y, b); }
+    return t < b[0] ? 'W' + (y - 1) : t < b[1] ? 'S' + y : 'W' + y;
+  }
+  // (FR24's own rows of the aircraft open - its flight list, its week: [{ fid, std, sta, from, to }] of number fn)
+  function fr24RowScheds(fn) {
+    const f = clean(fn).toUpperCase(), out = []; if (!f) return out;
+    for (const v of fr24.schedules.values()) for (const r of (v && v.rows) || []) if (r && r.num === f && r.id && (r.std || r.sta)) out.push({ fid: r.id.toString(16), std: r.std || 0, sta: r.sta || 0, from: r.o || 0, to: r.d || 0 });
+    return out;
+  }
+  function schedInfer(l, refs) {
+    const off = l && (l.tOff || l.tStart); if (!(off > 1e9) || !refs || !refs.length) return null;
+    const from = l.from && l.from.id, to = l.to && l.to.id, apF = from ? apById(from) : null, tzF = (apF && apF.tzName) || '';
+    const season = iataSeason(off), local = t => t + tzOffAt(t, tzF), day = t => Math.floor(local(t) / 86400), wd = t => (day(t) + 4) % 7;
+    let best = null, bestScore = Infinity;
+    for (const x of refs) {
+      if (!(x && x.std > 1e9) || Math.abs(x.std - off) < 1800 || iataSeason(x.std) !== season) continue;
+      if (!(x.from && from && x.from === from) || (x.to && to && x.to !== to)) continue;
+      const tod = ((local(x.std) % 86400) + 86400) % 86400;
+      // (its local time on the row's day - or the day before or after, for a flight near midnight)
+      let std = 0, fit = Infinity;
+      for (let k = -1; k <= 1; k++) {
+        const guess = (day(off) + k) * 86400 + tod, t = guess - tzOffAt(guess - tzOffAt(guess, tzF), tzF), d = off - t;
+        if (d >= -1800 && d <= 3 * 3600 && Math.abs(d - 900) < fit) { fit = Math.abs(d - 900); std = t; }
+      }
+      if (!std) continue;
+      const score = (wd(x.std) === wd(off) ? 0 : 1e8) + Math.abs(x.std - off) / 60 + fit / 600;
+      if (score < bestScore) { bestScore = score; best = { std, sta: x.sta > x.std && x.sta - x.std < 20 * 3600 ? std + (x.sta - x.std) : 0 }; }
+    }
+    return best ? { std: best.std, sta: best.sta, inferred: true } : null;
   }
   // (the rows' flight numbers - once known - their scheduled times asked for, the rows drawn again when any came)
   const wantScheds = (legs, redraw) => {
@@ -353,7 +434,7 @@
     const placesP = Promise.race([Promise.all([loadAirports().catch(() => null), loadOa().catch(() => null), loadSites().catch(() => null)]), sleep(8000)]);
     // (FR24's own flight: the monitor's positions of it - which say which aircraft it was - and its live record here)
     // (1.4.3: FR24's whole track of it, from FR24 itself within its week, where the monitor has only its scans' points)
-    const raw = fidNum ? await pbFr24Whole(id, hint, await pbRaw(id, hint)) : { pts: [], m: {} };
+    const raw = fidNum ? await pbFr24Track(id, hint) : { pts: [], m: {} };
     if (!/^[0-9a-f]{6}$/.test(hex) && fidNum && live.get(fidNum)) hex = clean(live.get(fidNum).hex).toLowerCase();
     if (!/^[0-9a-f]{6}$/.test(hex) && /^[0-9a-f]{6}$/.test(raw.m.hex || '')) hex = raw.m.hex;
     if (!hint && raw.pts.length) hint = raw.pts[0].t;

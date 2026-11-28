@@ -4,6 +4,42 @@ All notable changes to the FR24 LADD Unblocker. Versions follow `MAJOR.MINOR.PAT
 
 1.0.0 is the first release. The versions before it are the betas, labelled B: B22.31.12 is version 22.31.12.
 
+## [1.4.4] - 2026-11-28
+
+### In short
+- **Playback opens fast again.** The monitor stood still for 6 to 14 seconds each time it looked up a flight's FR24 positions: it read a whole day's index (over a million lines on a busy day) for every one of the four days a playback looks at, in each of its three stores. Lookups now take a few milliseconds, and the monitor uses far less memory. The player also asks the monitor, FR24's live trail and FR24's playback at the same time instead of one after another (up to 35 seconds before).
+- **FR24's own track at the density of FR24's live map.**
+  - A flight open on FR24's map: its whole trail, every point the map draws, is kept in the browser and sent to the monitor (1.4.3 sent a thinned copy). It is sent again as the flight goes on and once it is down. The player uses it straight away.
+  - A flight of the last day opened in the player: FR24's trail of it is asked for at once, also on log pages with no map open.
+  - The monitor asks FR24 for every flight's whole trail as it comes down, as before. It now starts at 15 a minute and rises to 120 a minute while FR24 does not push back, asks four at a time, and no longer floods its queue with flights it lost track of up high (8 in 10 were wrong). A flight it loses near the ground (below 2,500 ft) is still asked for.
+- **STD and STA on rows past what FR24 and the monitor kept.** A row's scheduled times come from its flight number's timetable: the same route, the same IATA season, the same local time (that day of the week first), and only where the row's own take-off fits it. They are marked as coming from the timetable when you point at them. The timetable is what the monitor has kept since 1.4.3 and FR24's own rows on the page, so rows from last summer stay "—" until the monitor has seen that season's flights.
+- **Airport board cards on a phone have every item.** FR24's phone layout leaves out "Bookmark aircraft" and "Bookmark flight", and some cards have no "Download CSV/KML" or "Share". They are added to every card that lacks them, FR24's own cards included. Bookmarks go through FR24's own bookmarks, so they show in its Bookmarks list.
+- **The playback map takes all of the main map's settings:** ATC boundaries (red, green or blue), aeronautical charts (high, low, navaids) and oceanic tracks as well as the style, brightness and day and night line. Each one is shown as FR24's map shows it, with this script's opacity for ATC boundaries and charts. Oceanic tracks are shown on flights of the last 18 hours only (FR24 has the tracks of now).
+- **The night on the playback map stays in place when you zoom.** It moved at every turn of the wheel. The brightness no longer leaves the map's edges bright while it zooms.
+- **Dragging the plane along the playback slider no longer stops** with the "no entry" pointer.
+- **The playback graph looks like FR24's "Speed & Altitude graph"** on its live page: its dark panel and keys, ground speed in yellow and altitude in blue as smooth lines, each on its own scale, the times below, and FR24's white box for the moment under the pointer.
+- **The aircraft log page on a phone shows three pictures** in a phone's browser as well as in the app, and for aircraft whose pictures come from this script.
+
+### Added
+- **The monitor's fast indexes** (`monitor/fr24raw.cjs`): a day still being written is read as bytes into number tables, taking in only the lines added since the last read; a day over is packed once, in the background, into a sorted table beside it (`.fx`, `.hx`), searched in a few reads. A day written to after it was packed is read live until packed again. `packNext`, run by the monitor for its three stores a day at a time (`monitor.cjs`).
+- **FR24's live trail in the browser** (`page.js` `trailFull`, `feedHdrSaved`, `bgFollowTrail` with a key; `03-data.js` `onTrailFull`, `fr24LiveSend`, `fr24LiveTrail`): every point of a flight's FollowFlight trail. FR24's public feed headers (device id, platform, grpc-web markers, never an authorization or cookie) are kept in FR24's own storage for pages with no map. Sent to `/fr24track` at most 90 an hour from one browser.
+- **The player's track** (`06-pbpage.js` `pbFr24Track`, `pbFr24Merge`): the monitor, FR24's live trail and FR24's playback asked at once; the monitor's whole track played as soon as it is in. Used by the phone player, the old pages' player (`06-classic.js` `clTrack`), track downloads (`06-acpage.js` `onTrackFile`) and rebuilt logs (`pbFr24Of`, now in parallel).
+- **Timetable times** (`06-pbpage.js` `schedInfer`, `iataSeason`, `tzOffAt`, `fr24RowScheds`).
+- **Board card items** (`page.js` `cardExtras`, `cardFacts`, `cardBm`, `bmStore`): FR24's own bookmarks store; a flight in the air shared as FR24's live page of it.
+- **The playback map's layers** (`page.js` `clmLayers`, `clmOceanic`, `clmNight` as Google's own polygons, `clmGPath`; `06-classic.js` `clMainSet` `atc`, `navdata`, `oceanic`, opacities; `clFr24Overlays` on the fallback map).
+- **The graph** (`06-classic.js` `clChart`, `clChartAt`, `clSpline`, `clHcAxis`): Highcharts' own spline and scale rules.
+
+### Changed
+- `fr24keep.cjs`: the rate rises 5 a minute every 5 minutes while flights are due (up to `perMinMax`, 120), drops on FR24 pushing back, four at a time (`parallel`); due flights left more than 25 minutes are dropped; a flight lost from the scans is asked for only below `lostAlt` (2,500 ft). A browser's copy sent while the flight still flies is kept without ending the monitor's own ask for it.
+- `06-acpage.js`: a third picture in the page header (hidden on the old page, shown by the phone layout), and the next of this script's pictures where FR24 gives fewer than three.
+- `06-classic.js` slider: no native drag or text selection; the pointer kept until it is let go.
+
+### Tests
+- `test/unit_144.cjs` (new): the monitor's indexes (the same answers before and after packing and over a restart, a day grown after packing, lines not of the form, leading noughts, today's lines, pruning), FR24's live trail kept and sent (and the hourly limit), asked by key, the player's track from all sources at once, timetable times (seasons, routes, the take-off's fit, the day of the week, midnight), board card items and FR24's bookmarks, the feed headers, the night's shapes.
+- `test/unit_trailmap.cjs`: the night as Google's shapes, unchanged by zooming and moving; ATC boundaries, charts and oceanic tracks.
+- `test/unit_classic.cjs`: the graph (keys, colours, scales, times, the box under the pointer), the slider drag, three pictures outside the app, the new settings sent and drawn on the fallback map.
+- `test/unit_143.cjs`: the keeper's new pacing, a row a day later now given its timetable's times.
+
 ## [1.4.3] - 2026-11-27
 
 ### In short

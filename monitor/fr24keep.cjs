@@ -4,9 +4,13 @@
 // rebuilt from public ADS-B. The scans keep a position of each flight every minute or three; FR24's track has every
 // point. Three ways in:
 //   - as a flight comes down (the scans see it low after it was up): FR24's trail of it (FollowFlight - what FR24's site
-//     reads for a flight it follows), asked once it is down, while FR24 still has it live. As many as FR24 allows: a few
-//     a minute (CFG.fr24Keep.perMin), the flights browsers asked about first, then light aircraft, helicopters and those
-//     in the monitor's areas, then the rest; FR24 pushing back pauses it with the scans
+//     reads for a flight it follows, every point its live map draws), asked once it is down, while FR24 still has it
+//     live. As many as FR24 allows (1.4.4): from CFG.fr24Keep.perMin a minute, more every few minutes while there are
+//     flights waiting and FR24 answers - up to perMinMax - halved, and held lower for hours, when FR24 pushes back; four
+//     asked at once at most. The flights browsers asked about and those FR24 hides (blocked aircraft) first, then light
+//     aircraft, helicopters, the ones being named and those in the monitor's areas, then the rest. One still waiting 25
+//     minutes after it was due is let go (FR24 has it no longer). A flight FR24 loses low (under 2,500 ft, a helicopter
+//     under its coverage) is asked for three minutes after it left the scans
 //   - a flight that has ended, asked about by a browser while its kept positions are few: FR24's playback of it (its
 //     week), a few a minute at most (pbPerMin), paused an hour when FR24 refuses
 //   - a browser that read FR24's track of a flight (its playback, FR24's week) sends it (POST /fr24track): kept only when
@@ -16,10 +20,12 @@
 const fin = v => typeof v === 'number' && isFinite(v);
 
 function createFr24Keep(env) {
-  const C = Object.assign({ perMin: 15, pbPerMin: 3, queueMax: 6000, pbQueueMax: 3000, crowdPerHour: 120, dueS: 150, pbDays: 7 }, env.cfg || {});
+  const C = Object.assign({ perMin: 15, perMinMax: 120, step: 5, stepMin: 5, parallel: 4, pbPerMin: 3, queueMax: 6000, pbQueueMax: 3000, crowdPerHour: 120, dueS: 150, staleS: 1500, lostAlt: 2500, pbDays: 7 }, env.cfg || {});
+  // (1.4.4) the pace: trails a minute now, its ceiling (lower for six hours after FR24 pushed back), when it may rise next
+  const R = { perMin: +C.perMin || 15, ceiling: +C.perMinMax || 120, ceilingUntil: 0, upAt: 0, busy: 0 };
   const now = () => (env.now ? env.now() : Date.now());
   const log = env.log || (() => {});
-  const S = { followed: 0, followEmpty: 0, followFail: 0, kept: 0, points: 0, pb: 0, pbFail: 0, pbKept: 0, crowd: 0, crowdBad: 0, crowdNoOwn: 0, crowdLimited: 0, queued: 0, dropped: 0, pausedUntil: 0, pbPausedUntil: 0, lost: 0, lostKept: 0, lostBack: 0, err: '' };
+  const S = { followed: 0, followEmpty: 0, followFail: 0, kept: 0, points: 0, pb: 0, pbFail: 0, pbKept: 0, crowd: 0, crowdBad: 0, crowdNoOwn: 0, crowdLimited: 0, queued: 0, dropped: 0, pausedUntil: 0, pbPausedUntil: 0, lost: 0, lostKept: 0, lostBack: 0, stale: 0, pushbacks: 0, err: '' };
   const seen = new Map();                 // FR24 id -> { air, at, queued, meta, prio }
   const q = [];                           // { id, due, prio, meta }
   const pbq = new Map();                  // fid hex -> { t, at }
@@ -54,6 +60,9 @@ function createFr24Keep(env) {
       watch.swept = nowMs;
       for (const [id, s] of seen) {
         if (!s.air || s.queued || !s.f || doneIds.has(id) || nowMs - s.at < 180000 || nowMs - s.at > 15 * 60000) continue;
+        // (1.4.4: only one last seen low - under 2,500 ft, in the air: one gone at height is the scans' miss, as four in five
+        // of them were - seen again)
+        if (!(fin(s.alt) && s.alt > 0 && s.alt <= C.lostAlt)) continue;
         s.queued = true; s.lost = true; S.lost++;
         add({ id, due: nowMs, lost: true, prio: env.prio ? env.prio(s.f) : 2, meta: env.meta ? env.meta(s.f) : {} });
       }
@@ -70,19 +79,43 @@ function createFr24Keep(env) {
     }
   }
   function nextDue(nowMs) {
-    let b = -1; for (let i = 0; i < q.length; i++) { const x = q[i]; if (x.due > nowMs) continue; if (b < 0 || x.prio < q[b].prio || (x.prio === q[b].prio && x.due > q[b].due)) b = i; }
+    let b = -1;
+    for (let i = 0; i < q.length; i++) {
+      const x = q[i]; if (x.due > nowMs) continue;
+      // (1.4.4: one left waiting 25 minutes after it was due: FR24 has it live no longer - let go)
+      if (nowMs - x.due > C.staleS * 1000) { q.splice(i, 1); i--; S.stale++; continue; }
+      if (b < 0 || x.prio < q[b].prio || (x.prio === q[b].prio && x.due > q[b].due)) b = i;
+    }
     return b < 0 ? null : q.splice(b, 1)[0];
   }
+  // (1.4.4) how many a minute now: more, step by step, while flights wait and FR24 answers; back to its ceiling after six
+  // hours of FR24's quiet
+  function rate(nowMs) {
+    nowMs = nowMs || now();
+    if (R.ceilingUntil && nowMs >= R.ceilingUntil) { R.ceiling = +C.perMinMax || 120; R.ceilingUntil = 0; }
+    if (nowMs >= R.upAt && nowMs >= S.pausedUntil && R.perMin < R.ceiling && q.some(x => x.due <= nowMs)) { R.perMin = Math.min(R.ceiling, R.perMin + (+C.step || 5)); R.upAt = nowMs + (+C.stepMin || 5) * 60000; }
+    return R.perMin;
+  }
+  // (FR24 pushing back: the pace halved, its ceiling four fifths of what it was for six hours, no rise for half an hour)
+  function pushedBack(nowMs) {
+    S.pushbacks++; R.ceiling = Math.max(+C.perMin || 15, Math.floor(R.perMin * 0.8)); R.ceilingUntil = nowMs + 6 * 3600e3;
+    R.perMin = Math.max(+C.perMin || 15, Math.floor(R.perMin / 2)); R.upAt = nowMs + 30 * 60000;
+  }
+  // (one more may be asked now: fewer than C.parallel asked and not answered)
+  const canFollow = () => R.busy < (+C.parallel || 4);
   // (one flight's trail: FR24's whole track of it so far - kept when it has more than the scans did)
   async function followOne(nowMs) {
     nowMs = nowMs || now();
     if (nowMs < S.pausedUntil || !env.follow) return 0;
     const x = nextDue(nowMs); if (!x) return 0;
     let pts = [];
+    R.busy++;
     try { pts = await env.follow(x.id); } catch (e) {
-      if (/paused/.test(String(e))) { x.due = nowMs + 60000; q.push(x); S.pausedUntil = nowMs + 60000; return 0; }
-      S.followFail++; S.err = String(e && e.message || e).slice(0, 160); return 0;
-    }
+      const why = String(e && e.message || e);
+      // (FR24 pushing back - or the client paused by it: put back, paused a minute; pushed back: the pace lowered)
+      if (/paused|HTTP (?:429|401|403)|grpc (?:7|8|14|16)\b/.test(why)) { x.due = nowMs + 60000; q.push(x); S.pausedUntil = nowMs + 60000; if (!/paused/.test(why)) pushedBack(nowMs); return 0; }
+      S.followFail++; S.err = why.slice(0, 160); return 0;
+    } finally { R.busy--; }
     S.followed++;
     const good = (pts || []).filter(p => p && fin(p.t) && fin(p.lat) && fin(p.lon));
     if (good.length < 2) { S.followEmpty++; return 0; }
@@ -163,12 +196,15 @@ function createFr24Keep(env) {
     }
     if (near < op.length * 0.8) { S.crowdBad++; return { ok: false, why: 'disagrees' }; }
     const m = {}; for (const k of ['hex', 'reg', 'cs', 'type', 'fn', 'from', 'to']) if (d.m && typeof d.m[k] === 'string' && /^[A-Za-z0-9-]{1,16}$/.test(d.m[k])) m[k] = d.m[k];
-    const id = parseInt(fid, 16); env.put(id, m, pts); doneIds.set(id, nowMs); pbq.delete(fid);
+    // (1.4.4: one sent while it flies - FR24's live trail as a browser's map had it - kept, but its whole trail still asked
+    // for as it comes down)
+    const id = parseInt(fid, 16), ended = pts[pts.length - 1].gnd || nowS - pts[pts.length - 1].t > 1200;
+    env.put(id, m, pts); if (ended) { doneIds.set(id, nowMs); pbq.delete(fid); }
     S.crowd++; S.points += pts.length;
     return { ok: true, n: pts.length };
   }
-  const stats = () => Object.assign({}, S, { waiting: q.length, pbWaiting: pbq.size, watching: seen.size });
-  return { watch, followOne, want, playbackOne, crowd, sparse, stats, S, get queue() { return q; }, get pbQueue() { return pbq; } };
+  const stats = () => Object.assign({}, S, { waiting: q.length, due: q.filter(x => x.due <= now()).length, pbWaiting: pbq.size, watching: seen.size, perMin: R.perMin, ceiling: R.ceiling, asking: R.busy });
+  return { watch, followOne, want, playbackOne, crowd, sparse, stats, rate, canFollow, S, get queue() { return q; }, get pbQueue() { return pbq; } };
 }
 
 // FR24's playback answer (common/v1/flight-playback.json) as points and what it says of the flight
