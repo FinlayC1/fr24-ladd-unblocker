@@ -4,6 +4,20 @@ All notable changes to the FR24 LADD Unblocker. Versions follow `MAJOR.MINOR.PAT
 
 1.0.0 is the first release. The versions before it are the betas, labelled B: B22.31.12 is version 22.31.12.
 
+## [1.4.5] - 2026-11-29
+
+### In short
+- **Airport boards show the same airport as the logs for helicopters and light aircraft.** For these flights (and any flight with no flight number) FR24 guesses the airport at the other end, and the boards used FR24's guess. M-SKTO's flight of 27 Nov from Truro to Liverpool was shown as "Perranporth QKA" on Liverpool's arrivals while its log correctly said Truro (EGHY). The boards now check FR24's airport against the flight's own track, the same way the log does, and use the field the track really came down at. FR24's airport stays unless the track ended more than 5 km from it and at least 3 km nearer another field. The card opened from the row shows the same airport.
+- **"On ground" cards have the aircraft's pictures.** Where FR24 has none ("Aircraft photo not available", EI-ENV at Liverpool), the card shows this script's pictures of the aircraft. This works for FR24's own rows and for the monitor's, and takes three seconds at most.
+- **"On ground" cards have every item.** FR24's on-ground card offered only "Aircraft info" and "Playback". It now also has "Flight info", "Bookmark aircraft", "Bookmark flight", "Download CSV/KML" and "Share", in FR24's order. The flight number comes from the flight's arrival row on the board, or else from the monitor's flight number for the callsign ("Landed as RYR90RT").
+
+### Added
+- **Board ends against the track** (`page.js` `naEndsFill`, `mxDataEnds`, `naEndsLight`; `06-boards.js` `onNeedEnds`, `endPlaceAt`): the rows of helicopters, light aircraft and gliders, and those with no flight number, send FR24's airport of the end (by id on the map's boards, by code on the data pages) and whether the aircraft is a helicopter. The userscript waits for the OurAirports fields and the strips (eight seconds at most), reads only the monitor's copy of the track (FR24's playback is not asked for these), finds the end's place as the log does (a helicopter's: a heliport airport, a field within 2 km, or a heliport within 1.2 km) and keeps FR24's airport unless `beatsAp` says the track came down elsewhere. The answer is kept by flight and end; a row filled here is not asked about again. The card's answer (`/arrivals/:id`, `/departures/:id`) gets the same end.
+- **On-ground cards** (`page.js` `noteGround`, `groundPhotos`, `photosByReg`, `csNum`, `onCsNumGot`; `03-data.js` `onNeedPhotos` by registration; `07-boot.js` `csNum`): the on-ground list's rows are kept for their cards (aircraft, flight, callsign, the address where known). FR24's `/on-grounds/:id/aircraft-images` with no pictures, and the monitor's rows, are answered with this script's pictures: by the address where known, else by the registration (the registers' address for it, else JetPhotos). "Flight info - <number>" is added after "Aircraft info" and opens the flight number's page in a new tab.
+
+### Tests
+- `test/unit_144.cjs`: a helicopter's board row with FR24's airport (Perranporth) checked against the monitor's track (Truro Aerodrome found; FR24's airport kept where the track agrees; FR24's playback not asked), the card opened from the row, a row filled here not asked again; an on-ground card's items (the callsign's number asked once, Flight info, both bookmarks, Download, Share), the number from the arrival row, its pictures by registration and by address, FR24's own pictures kept, none at all answered at once.
+
 ## [1.4.4] - 2026-11-28
 
 ### In short

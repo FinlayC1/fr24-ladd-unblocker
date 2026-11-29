@@ -159,6 +159,8 @@
       case 'trailFull': onTrailFull(d); break;
       case 'photos': onPagePhotos(d); break;
       case 'needPhotos': onNeedPhotos(d); break;
+      // (1.4.5: a callsign's flight number for a board card - the monitor's numbers of callsigns, 06-pbpage)
+      case 'csNum': { const cs = clean(d && d.cs).toUpperCase(); if (/^[A-Z]{3}[0-9][0-9A-Z]{0,4}$/.test(cs)) csFlightNumbers([cs]).then(() => postToPage('csNumGot', { cs, fn: fnKnown(cs) || '' }), () => postToPage('csNumGot', { cs, fn: '' })); break; }
       case 'needHist': onNeedHist(d.reg).catch(e => { log('needHist', e); postToPage('hist', { reg: d.reg, data: null }); }); break;
       case 'boardSeen': onBoardSeen(d); break;
       case 'needBoard': onNeedBoard(d).catch(e => log('board archive', e)); break;

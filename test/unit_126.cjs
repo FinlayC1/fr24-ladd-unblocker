@@ -76,7 +76,7 @@ const LOCKED = () => ({ arrival: { name: null, upsell: true }, departure: { name
     const rows = [
       { id: 1, flight: { id: '3d2a0001', callsign: 'GLFST' }, status: { name: 'landed' }, estimatedTime: now - 3600, airportId: null },
       { id: 2, flight: { id: '3d2a0002', callsign: 'GRVNX' }, status: { name: 'scheduled' }, scheduledTime: now + 3600, airportId: null },
-      { id: 3, flight: { id: '3d2a0003', callsign: 'LOG51MW' }, status: { name: 'landed' }, estimatedTime: now - 1800, airportId: 55 }];
+      { id: 3, flight: { id: '3d2a0003', number: 'LM51', callsign: 'LOG51MW' }, status: { name: 'landed' }, estimatedTime: now - 1800, airportId: 55 }];
     const n0 = H.naEndsFill(rows, 'arrivals', 975), ask = P.posts.filter(p => p.__tweeksLadd === 'needEnds');
     check('board: FR24\'s landed row with no origin asked for (its origin: end 0); one not flown and one FR24 names, not', n0 === 0 && ask.length === 1 && ask[0].list.length === 1 && ask[0].list[0].fid === '3d2a0001' && ask[0].list[0].end === 0, ask.map(a => a.list));
     P.send({ __tweeksLadd: 'endsGot', list: [{ k: '3d2a0001:0', ap: 1234, fin: 1 }] }); await sleep(20);

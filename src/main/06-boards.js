@@ -358,20 +358,33 @@
   const endsDone = new Map();   // "fid:0|1" -> airport id (0: none found)
   // (an airport as FR24's data pages give the other end of a flight)
   const apBrief = id => { const o = apById(id); return o ? { id: o.id, name: o.name || '', city: o.city || o.name || '', iata: o.iata || null, icao: o.icao || null, countryId: o.countryId || 0, countryName: o.country || '' } : null; };
+  // (1.4.5) FR24's own airport of an end - a helicopter's, a light aircraft's, a private flight's - checked against the
+  // flight's own track as its log checks it (06-acpage beatsAp): only the monitor's copy of the track is read for these
+  // (no FR24 playback asked), and FR24's airport stands unless the track came down well away from it, at another field.
+  // The fields and heliports (OurAirports', the strips') waited for first, as the log does - eight seconds at most
+  const endPlaceAt = (p, heli) => {
+    if (!p || !fin(p.lat) || !fin(p.lon)) return null;
+    const low = p.alt == null || p.alt < 1500;
+    const n = heli ? ENGINE.heliAirportAt(p.lat, p.lon) || ENGINE.fieldAt(p.lat, p.lon, 2, { alt: p.alt, maxAgl: 600 }) || (low ? ENGINE.heliportAt(p.lat, p.lon, 1.2, { alt: p.alt, maxAgl: 1000 }) : null) : ENGINE.placeAt(p.lat, p.lon, 7, 2);
+    return n && n.airport ? n.airport : null;
+  };
   async function onNeedEnds(d) {
     const list = (Array.isArray(d && d.list) ? d.list : []).filter(x => x && /^[0-9a-f]{5,8}$/.test(x.fid || '') && (x.end === 0 || x.end === 1)).slice(0, 15);
     if (!list.length) return;
     try { await loadAirports(); } catch (e) { /* none yet */ }
+    if (list.some(x => x.fa > 0 || x.fc || x.h)) await Promise.race([Promise.all([loadOa().catch(() => null), loadSites().catch(() => null)]), sleep(8000)]);
     const out = [];
     for (const x of list) {
-      const k = x.fid + ':' + x.end;
+      // (FR24's own airport of it: by its id (the map's boards) or its code (the data pages'))
+      const fc = typeof x.fc === 'string' && /^[A-Z0-9]{3,4}$/.test(x.fc) ? x.fc : '', fA = x.fa > 0 ? apById(Number(x.fa)) : fc ? (fc.length === 3 ? airports.byIata.get(fc) : ENGINE.byIcao(fc)) || null : null;
+      const check = x.fa > 0 || !!fc, k = x.fid + ':' + x.end + (check ? 'f' : '');
       if (endsDone.has(k)) { const a0 = endsDone.get(k); out.push({ k, ap: a0, fin: 1, a: a0 ? apBrief(a0) : null }); continue; }
       let pts = [];
       try {
         const j = await monGet('/fr24raw?f=' + x.fid + (fin(x.t) && x.t > 1e9 ? '&t=' + Math.round(x.t) : ''), { timeout: 8000 }), C = (j && j.cols) || [], at = c => C.indexOf(c);
-        for (const r of (j && Array.isArray(j.p) ? j.p : [])) { const p = { t: r[at('t')], lat: r[at('lat')], lon: r[at('lon')], alt: r[at('alt')], gnd: r[at('gnd')] === 1 }; if (fin(p.t) && fin(p.lat) && fin(p.lon)) pts.push(p); }
+        for (const r of (j && Array.isArray(j.p) ? j.p : [])) { const p = { t: r[at('t')], lat: r[at('lat')], lon: r[at('lon')], alt: r[at('alt')], gs: r[at('gs')], gnd: r[at('gnd')] === 1 }; if (fin(p.t) && fin(p.lat) && fin(p.lon)) pts.push(p); }
       } catch (e) { /* the monitor's later */ }
-      if (pts.length < 2) {
+      if (pts.length < 2 && !check) {
         try {
           const ts = fin(x.t) && x.t > 1e9 ? Math.round(x.t) : Math.round(now() / 1000);
           const j = await fr24PbJson(x.fid, ts);
@@ -386,8 +399,9 @@
       const e = pts.length >= 2 ? (x.end === 0 ? pts[0] : pts[pts.length - 1]) : null;
       let ap = 0;
       if (e && (e.gnd || (fin(e.alt) && e.alt < 2500)) && (x.end === 0 || nowS() - e.t > 600)) {
-        const here = ENGINE.placeAt(e.lat, e.lon, 7, 2), a = here && here.airport;
-        if (a && boardOk(a.id)) ap = a.id;
+        const a = endPlaceAt(e, !!x.h);
+        // (FR24's own airport there: ours only where the track came down well away from it, at another field)
+        if (a && boardOk(a.id) && (!check || (fA && beatsAp(fA, a, e, !!x.h)))) ap = a.id;
       }
       // (final: an end found, or a track that has its end and none there - one with no track yet, or a departure still in the
       // air, asked again later)
