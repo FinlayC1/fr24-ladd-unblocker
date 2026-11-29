@@ -1612,9 +1612,31 @@
       }
     }
     var followedHex = function () { var r = followSt && followSt.id ? resolved.get(followSt.id) : null; return r && r.hex ? String(r.hex).toUpperCase() : ''; };
+    // (1.4.5) an aircraft's pictures by its registration alone - FR24's on-ground rows give no address: the userscript finds
+    // the address the registers give it, else asks JetPhotos by the registration
+    var photoRegWait = new Map(), photoRegCache = new Map();
+    function photosByReg(reg, ms) {
+      reg = String(reg || '').toUpperCase(); if (!/^[A-Z0-9-]{2,10}$/.test(reg)) return Promise.resolve([]);
+      var c = photoRegCache.get(reg); if (c) return Promise.resolve(c);
+      return new Promise(function (resolve) {
+        var l = photoRegWait.get(reg) || []; l.push(resolve); photoRegWait.set(reg, l);
+        if (l.length === 1) post('needPhotos', { hex: '', reg: reg, pri: true });
+        oSetTimeout(function () { var w = photoRegWait.get(reg); var i = w ? w.indexOf(resolve) : -1; if (i >= 0) { w.splice(i, 1); if (!w.length) photoRegWait.delete(reg); resolve([]); } }, ms || 3000);
+      });
+    }
+    // (an on-ground card's aircraft - its address where this script knows it, else its registration)
+    function groundPhotos(gi, ms) {
+      if (gi && /^[0-9a-f]{6}$/i.test(gi.hex || '')) return photosWithin({ hex: String(gi.hex).toLowerCase(), reg: gi.reg || '' }, ms);
+      return photosByReg(gi && gi.reg, ms);
+    }
     function acceptPhotosDone(d) {
-      var hex = String(d.hex || '').toUpperCase(); if (!hex) return;
       var photos = Array.isArray(d.photos) ? d.photos : [];
+      var rg = String(d.reg || '').toUpperCase();
+      if (rg && (photos.length || !d.early)) {
+        if (photos.length) { photoRegCache.set(rg, photos); if (photoRegCache.size > 300) photoRegCache.delete(photoRegCache.keys().next().value); }
+        var wr = photoRegWait.get(rg) || []; photoRegWait.delete(rg); wr.forEach(function (fn) { try { fn(photos); } catch (e) { /* ignore */ } });
+      }
+      var hex = String(d.hex || '').toUpperCase(); if (!hex) return;
       if (photos.length) { photoCache.set(hex, { photos: photos, at: Date.now(), err: '', final: !d.early }); preloadPhotos(photos, hex === followedHex() || !!d.pri); }
       else if (!d.early) { var c = photoCache.get(hex); if (c) c.final = true; else photoCache.set(hex, { photos: [], at: Date.now(), err: 'none', final: true }); }
       if (!d.early) photoAsked.delete(hex);
@@ -6450,8 +6472,11 @@
           var sid = Number(m[3]) - 9000000000, rec0 = recOf(sid), route0 = routeNow(sid) || {};
           if (rec0) { stats.details++; var sAp = Number(m[1]), sKind = m[2]; return photosWithin(rec0, 2800).then(function (ph) { return cardRwy(jsonResponse(null, boardDetailFor(sid, rec0, route0, sKind, sAp, ph)), sAp, sKind, false, rec0.hex); }); }
         }
-        // (1.4.0: a row of the monitor's on-ground list - FR24 has no such row: no pictures of FR24's, at once)
-        if ((m = url.match(/\/api\/v\d+\/airports\/(\d+)\/on-grounds\/(\d+)\/aircraft-images/)) && Number(m[2]) >= 40000000000) return Promise.resolve(jsonResponse(null, { data: { images: [] } }));
+        // (1.4.0: a row of the monitor's on-ground list - FR24 has no such row: none of FR24's asked. 1.4.5: the aircraft's
+        // own from this script's sources - "Aircraft photo not available" for EI-ENV at Liverpool - three seconds at most)
+        if ((m = url.match(/\/api\/v\d+\/airports\/(\d+)\/on-grounds\/(\d+)\/aircraft-images/)) && Number(m[2]) >= 40000000000) {
+          return groundPhotos(cardInfo.get(Number(m[2])), 2800).then(function (ph) { var out = goodPhotos(ph || []).slice(0, 3).map(boardImage); if (out.length) mx.groundPics = (mx.groundPics || 0) + 1; return jsonResponse(null, { data: { images: out } }); });
+        }
         if ((m = url.match(/\/api\/v\d+\/airports\/(\d+)\/on-grounds\/(\d+)\/aircraft-images/)) && Number(m[2]) >= 9000000000) {
           var gid = Number(m[2]) - 9000000000, grec = resolved.get(gid);
           if (grec) return photosWithin(grec, 2800).then(function (ph) { return jsonResponse(null, { data: { images: ph.slice(0, 3).map(boardImage) } }); });
@@ -6502,11 +6527,20 @@
         if (/\/common\/v\d+\/airport\.json\?/.test(url) && /runways/.test(url)) { p.then(function (res) { if (res.ok) res.clone().json().then(noteAirportJson, function () {}); }, function () {}); return p; }
         // FR24's picture list of an aircraft on the ground (board card): its airport-data pictures taken out
         if (/\/aircraft-images(?:$|[?#])/.test(url)) {
+          // (1.4.5: none of FR24's - "Aircraft photo not available": the aircraft's own from this script's sources, by its
+          // address or registration as the on-ground list gave it, three seconds at most)
+          var giM = url.match(/\/on-grounds\/(\d+)\/aircraft-images/), gi = giM ? cardInfo.get(Number(giM[1])) : null;
           return p.then(function (res) {
-            if (!res.ok) return res;
-            return res.clone().json().then(function (j) {
-              var imgs = j && j.data && j.data.images; if (!Array.isArray(imgs) || !imgs.some(adJson)) return res;
-              j.data.images = imgs.filter(function (im) { return !adJson(im); }); return jsonResponse(res, j);
+            return (res.ok ? res.clone().json() : Promise.resolve(null)).then(function (j) {
+              var all = j && j.data && Array.isArray(j.data.images) ? j.data.images : null, imgs = (all || []).filter(function (im) { return !adJson(im); });
+              if (imgs.length) { if (imgs.length === all.length) return res; j.data.images = imgs; return jsonResponse(res, j); }
+              if (!gi || (!gi.reg && !gi.hex)) { if (!all || !all.length) return res; j.data.images = []; return jsonResponse(res, j); }
+              return groundPhotos(gi, 2800).then(function (ph) {
+                var out = goodPhotos(ph || []).slice(0, 3).map(boardImage);
+                if (!out.length) { if (!all || !all.length) return res; j.data.images = []; return jsonResponse(res, j); }
+                var jj = j && j.data && typeof j.data === 'object' ? j : { data: {} }; jj.data.images = out; mx.groundPics = (mx.groundPics || 0) + 1;
+                return jsonResponse(res.ok ? res : null, jj);
+              });
             }, function () { return res; });
           });
         }
@@ -6584,13 +6618,15 @@
             return res.clone().json().then(function (j) {
               var d = j && j.data; if (!d || !d.flight) return res;
               noteCard(arRow, arAp, arKind, d);
+              // (1.4.5: the card's other end as the board row's - FR24's guessed field set right from the flight's own track)
+              var endFix = false; try { var efid = mxFidHex(d.flight.id), ekey = arKind === 'departures' ? 'destinationId' : 'originId', ev = efid ? naEnds.get(efid + ':' + (arKind === 'departures' ? 1 : 0) + (Number(d[ekey]) > 0 ? 'f' : '')) : 0; if (ev > 0 && ev !== Number(d[ekey])) { d[ekey] = ev; endFix = true; } } catch (e) { endFix = false; }
               var id = d.flight.id ? parseInt(d.flight.id, 16) : 0, rec = id ? resolved.get(id) : null;
               // (FR24's card with no aircraft - "N/A" all through, G-PTRK's - or one of a flight this script knows more of)
               if (!rec && (natInfo.has(arRow) || !(d.aircraft && d.aircraft.registration && d.aircraft.type) || !d.airline || /private owner/i.test(d.airline))) return fillNativeCard(d, arRow, arKind).then(function () { stats.details++; return jsonResponse(res, j); }, function () { return res; });
               if (!d.flight.id) return res;
               if (!rec) {
-                // an ordinary flight's card: only its airport-data pictures are replaced
-                if (!Array.isArray(d.images) || !d.images.some(adJson)) return res;
+                // an ordinary flight's card: only its airport-data pictures are replaced (and its other end, endFix)
+                if (!Array.isArray(d.images) || !d.images.some(adJson)) return endFix ? jsonResponse(res, j) : res;
                 d.images = d.images.filter(function (im) { return !adJson(im); });
                 var ah = String((d.aircraft && (d.aircraft.hex || d.aircraft.icao24 || d.aircraft.modeS)) || '').toLowerCase(), areg = d.aircraft && d.aircraft.registration || '';
                 if (d.images.length || !/^[0-9a-f]{6}$/.test(ah)) return jsonResponse(res, j);
@@ -6706,7 +6742,7 @@
                 }
               }
               if (kind !== 'on-grounds') { try { hits += naEndsFill(fullList || j.data, kind, apId); } catch (e) { stats.errors++; stats.lastError = String(e); } }
-              if (kind !== 'on-grounds') noteBoardRows(fullList || j.data, apId, kind);
+              if (kind !== 'on-grounds') noteBoardRows(fullList || j.data, apId, kind); else noteGround(fullList || j.data, apId);
               // (each flown row's runway, the map panel's badge beside its aircraft type - 1.2.4)
               if (mx.on) { try { hits += mxBoardRwy(j.data, kind, apId); } catch (e) { mxFail(e); } }
               if (!hits && !merged && JSON.stringify(j.meta || null) === metaWas) return res;
@@ -6973,54 +7009,82 @@
       if (!Array.isArray(rows) || kind === 'onGround' || kind === 'on-ground') return 0;
       var n = 0, ask = [], nowS = Date.now() / 1000, end = kind === 'departures' ? 1 : 0;
       rows.forEach(function (r) {
-        if (!r || r.__tl || (r.endpoint && (r.endpoint.iata || r.endpoint.icao || r.endpoint.name))) return;
+        // (an end set here already - FR24's "N/A" filled, or FR24's airport set right: as it is)
+        if (!r || r.__tl || r.__tlNa || r.__tlEp) return;
+        // (1.4.5: FR24's own airport of a helicopter's, light aircraft's or private flight's end checked too - naEndsLight)
+        var ep = r.__tlEp || r.endpoint, fc = ep && (ep.icao || ep.iata) ? String(ep.icao || ep.iata).toUpperCase() : '';
+        var ty = r.aircraft && (r.aircraft.type || r.aircraft.code || (r.aircraft.model && r.aircraft.model.code)), num = r.flightNumber || (r.flight && r.flight.number);
+        if (ep && (ep.iata || ep.icao || ep.name) && (!fc || !naEndsLight(ty, num))) return;
         var fid = mxFidHex(r.flightId); if (!/^[0-9a-f]{5,8}$/.test(fid)) return;
         var st = String((r.status && r.status.name) || '').toLowerCase(), t = Number(r.estimatedTime || r.scheduledTime) || 0;
         if (!t || /cancel|scheduled/.test(st)) return;
-        var k = fid + ':' + end, v = naEnds.get(k), a = v > 0 ? naEndsAp.get(v) : null;
-        if (a) { r.endpoint = { name: a.name || '', city: a.city || '', iata: a.iata || null, icao: a.icao || null, countryId: a.countryId || 0, countryName: a.countryName || '' }; n++; return; }
+        var k = fid + ':' + end + (fc ? 'f' : ''), v = naEnds.get(k), a = v > 0 ? naEndsAp.get(v) : null;
+        if (a) { if (fc) r.__tlEp = r.endpoint; else r.__tlNa = 1; r.endpoint = { name: a.name || '', city: a.city || '', iata: a.iata || null, icao: a.icao || null, countryId: a.countryId || 0, countryName: a.countryName || '' }; n++; return; }
         if (end === 0 ? !/landed|estimated|delayed|diverted/.test(st) : !(/departed|landed/.test(st) && t < nowS - 1200)) return;
         if (v === 0 || Date.now() - (naEndsAsked.get(k) || 0) < 10 * 60000) return;
-        ask.push({ fid: fid, end: end, t: t, k: k });
+        ask.push({ fid: fid, end: end, t: t, k: k, fc: fc, h: categoryOf({ type: String(ty || '') }) === 5 });
       });
       if (ask.length) {
         ask = ask.slice(0, 15); ask.forEach(function (x) { naEndsAsked.set(x.k, Date.now()); });
-        post('needEnds', { apId: apId, list: ask.map(function (x) { return { fid: x.fid, end: x.end, t: x.t }; }) });
+        post('needEnds', { apId: apId, list: ask.map(function (x) { return { fid: x.fid, end: x.end, t: x.t, fc: x.fc || '', h: x.h ? 1 : 0 }; }) });
       }
       return n;
     }
+    // (1.4.5) FR24's own airport of an end checked against the flight's own track too, as the log checks it (06-acpage
+    // beatsAp: the track down more than 5 km from it, and 3 km and more nearer another field) - for the flights FR24 guesses
+    // a field for: helicopters, light aircraft, gliders, and those with no flight number. M-SKTO's Truro to Liverpool of
+    // 27 Nov was "Perranporth" on Liverpool's board, Truro Aerodrome in its log
+    function naEndsLight(type, num) { var c = categoryOf({ type: String(type || '') }); return c === 4 || c === 5 || c === 7 || !num; }
     function naEndsFill(rows, kind, apId) {
       if (kind === 'on-grounds' || !Array.isArray(rows)) return 0;
       var n = 0, ask = [], nowS = Date.now() / 1000, end = kind === 'departures' ? 1 : 0;
       rows.forEach(function (e) {
-        if (!e || e.airportId || !e.flight || !e.flight.id) return;
+        if (!e || !e.flight || !e.flight.id) return;
+        // (FR24's airport of the end - not one set here for FR24's "N/A", __tlNa)
+        var fa = e.__tlNa ? 0 : Number(e.__tlFa || e.airportId) || 0, ty = e.aircraft && e.aircraft.type;
+        if (fa && !naEndsLight(ty, e.flight.number)) return;
         // (a row of this script's own - one it follows, one kept with an id made up here - has its ends from elsewhere)
         if (e.__tlAdded && !e.__tlArch) return; var ar = e.__tlArch ? archById.get(e.id) : null; if (ar && ar.own) return;
         var fid = mxFidHex(e.flight.id); if (!/^[0-9a-f]{5,8}$/.test(fid)) return;
         var st = String((e.status && e.status.name) || '').toLowerCase(), t = Number(e.estimatedTime || e.scheduledTime) || 0;
         if (/cancel|scheduled/.test(st) || !t) return;
-        var k = fid + ':' + end, v = naEnds.get(k);
-        if (v > 0) { e.airportId = v; n++; return; }
+        var k = fid + ':' + end + (fa ? 'f' : ''), v = naEnds.get(k);
+        if (v > 0) { if (v !== Number(e.airportId)) { if (fa && !e.__tlFa) e.__tlFa = fa; if (!fa) e.__tlNa = 1; e.airportId = v; n++; } return; }
         // (under way: an arrival's take-off long enough ago for it to have one; a departure's landing - 20 minutes and more)
         if (end === 0 ? !/landed|estimated|delayed|diverted/.test(st) : !(/departed|landed/.test(st) && t < nowS - 1200)) return;
         if (v === 0 || Date.now() - (naEndsAsked.get(k) || 0) < 10 * 60000) return;
-        ask.push({ fid: fid, end: end, t: t, k: k });
+        ask.push({ fid: fid, end: end, t: t, k: k, fa: fa, h: categoryOf({ type: String(ty || '') }) === 5 });
       });
       if (ask.length) {
         ask.sort(function (a, b) { return Math.abs(nowS - a.t) - Math.abs(nowS - b.t); }); ask = ask.slice(0, 15);
         ask.forEach(function (x) { naEndsAsked.set(x.k, Date.now()); }); if (naEndsAsked.size > 5000) naEndsAsked.delete(naEndsAsked.keys().next().value);
-        post('needEnds', { apId: apId, list: ask.map(function (x) { return { fid: x.fid, end: x.end, t: x.t }; }) });
+        post('needEnds', { apId: apId, list: ask.map(function (x) { return { fid: x.fid, end: x.end, t: x.t, fa: x.fa || 0, h: x.h ? 1 : 0 }; }) });
       }
       return n;
     }
     function onEndsGot(d) {
       var found = 0;
       // (none found: kept as none only when that is final - the flight's track has that end; else asked again in 10 minutes)
-      (d && Array.isArray(d.list) ? d.list : []).forEach(function (x) { if (x && /^[0-9a-f]{5,8}:[01]$/.test(x.k || '')) { var ap = Number(x.ap) > 0 ? Number(x.ap) : 0; if (ap || x.fin) naEnds.set(x.k, ap); if (ap && x.a && typeof x.a === 'object') naEndsAp.set(ap, x.a); if (ap) found++; } });
+      (d && Array.isArray(d.list) ? d.list : []).forEach(function (x) { if (x && /^[0-9a-f]{5,8}:[01]f?$/.test(x.k || '')) { var ap = Number(x.ap) > 0 ? Number(x.ap) : 0; if (ap || x.fin) naEnds.set(x.k, ap); if (ap && x.a && typeof x.a === 'object') naEndsAp.set(ap, x.a); if (ap) found++; } });
       while (naEnds.size > 5000) naEnds.delete(naEnds.keys().next().value);
       if (found) { mx.naEnds = (mx.naEnds || 0) + found; refreshBoardSoon(); }
     }
+    // (1.4.5) an on-ground row's card has no answer of its own to read (an arrival's or departure's card has): its
+    // aircraft, flight and number from the list - the number from the flight's arrival where FR24 gives only its callsign
+    var boardNumByFid = new Map();
+    function noteGround(rows, apId) {
+      (rows || []).forEach(function (e) {
+        if (!e || !e.id) return;
+        var row = Number(e.id), f = e.flight || {}, a = e.aircraft || {}, was = cardInfo.get(row) || {}, fid = f.id ? String(f.id) : was.fid || '';
+        var rec = fid && /^[0-9a-f]{5,8}$/i.test(fid) ? recOf(parseInt(fid, 16)) : null, hex = String(e.__tlHex || (rec && rec.hex) || was.hex || '').toLowerCase();
+        var num = (typeof f.number === 'string' && f.number) || was.num || (fid && boardNumByFid.get(fid.toLowerCase())) || '';
+        cardInfo.set(row, Object.assign({}, was, { fid: fid, reg: a.registration || was.reg || '', num: num, cs: (typeof f.callsign === 'string' && f.callsign) || was.cs || '', type: a.type || was.type || '', hex: /^[0-9a-f]{6}$/.test(hex) ? hex : '', live: false, ata: Number(e.landedTime) || was.ata || 0, apId: apId, kind: 'on-grounds' }));
+      });
+      while (cardInfo.size > 600) cardInfo.delete(cardInfo.keys().next().value);
+    }
     function noteBoardRows(rows, apId, kind) {
+      (rows || []).forEach(function (e) { if (e && e.flight && e.flight.id && typeof e.flight.number === 'string' && e.flight.number) boardNumByFid.set(String(e.flight.id).toLowerCase(), e.flight.number); });
+      while (boardNumByFid.size > 6000) boardNumByFid.delete(boardNumByFid.keys().next().value);
       (rows || []).forEach(function (e) { if (e && e.id) boardRowsSeen.set(Number(e.id), { fid: e.flight && e.flight.id ? String(e.flight.id) : '', t: Number(e.estimatedTime) || Number(e.scheduledTime) || 0, st: e.status && e.status.name || '', ap: Number(e.airportId) || 0, apId: apId, kind: kind }); });
       while (boardRowsSeen.size > 6000) boardRowsSeen.delete(boardRowsSeen.keys().next().value);
     }
@@ -7203,6 +7267,7 @@
     var CARD_BM_ICON = '<svg viewBox="-8 -8 40 40" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.2l2.6 5.5 6 .8-4.4 4.1 1.1 5.9L12 16.6l-5.3 2.9 1.1-5.9-4.4-4.1 6-.8z"/></svg>';
     var CARD_BM_ON = CARD_BM_ICON.replace('fill="none"', 'fill="#fcd34d"').replace('stroke="currentColor"', 'stroke="#eab308"');
     var CARD_FN_RE = /^[A-Z0-9]{2,3}\d{1,5}[A-Z]?$/, CARD_REG_RE = /^[A-Z0-9][A-Z0-9-]{1,9}$/;
+    var CARD_FI_ICON = '<svg viewBox="-8 -8 40 40" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 13.5l7-1.5 5-6.5h2l-2.5 6 4.5-.8 1.5-1.7h1.5l-1 3"/><circle cx="17.5" cy="17.5" r="4.2"/><path d="M17.5 16.6v3M17.5 15.2v.1"/></svg>';
     function bmStore() { try { var p = mxPinia(), st = p && p._s && p._s.get('bookmarks'); return st && typeof st.addBookmark === 'function' ? st : null; } catch (e) { return null; } }
     var bmLoaded = false;
     function bmLoad() {
@@ -7232,10 +7297,26 @@
         .then(function (r) { return r.ok ? r.json() : null; }).then(function (j) { var s2 = bmStore(); if (j && j.data && s2 && typeof s2.save === 'function') s2.save(j); cardNote(j ? (on ? 'Bookmark removed' : 'Bookmark added') : 'Unable to change the bookmark'); done(); }, function () { cardNote('Unable to change the bookmark'); });
     }
     // (what a card is of: this script's flight (boardWant), else FR24's as its card's own answer has it)
+    // (a callsign's flight number - FR24's on-ground list gives the callsign alone ("Landed as RYR90RT"): the number of
+    // the flight's arrival on the board, else asked of the userscript (the monitor's numbers of callsigns, once each)
+    var csNums = new Map();
+    function csNum(cs) {
+      cs = String(cs || '').toUpperCase(); if (!/^[A-Z]{3}[0-9][0-9A-Z]{0,4}$/.test(cs)) return '';
+      if (csNums.has(cs)) return csNums.get(cs) || '';
+      csNums.set(cs, ''); if (csNums.size > 2000) csNums.delete(csNums.keys().next().value);
+      post('csNum', { cs: cs });
+      return '';
+    }
+    function onCsNumGot(d) {
+      var cs = String((d && d.cs) || '').toUpperCase(), fn = String((d && d.fn) || '').toUpperCase();
+      if (!cs || !/^[A-Z0-9]{2,3}\d{1,5}[A-Z]?$/.test(fn)) return;
+      csNums.set(cs, fn); try { cardExtras(); } catch (e) { stats.errors++; stats.lastError = String(e); }
+    }
     function cardFacts(card) {
       var w = null; try { w = boardWant(card); } catch (e) { w = null; }
       var cd = cardInfo.get(rowIdOf(card)) || {}, fid = fidNum(cd.fid);
-      var reg = String((w && w.reg) || cd.reg || regOfCard(card) || '').toUpperCase(), fn = String(cd.num || '').toUpperCase(), cs = String((w && w.cs) || cd.cs || '').toUpperCase();
+      var reg = String((w && w.reg) || cd.reg || regOfCard(card) || '').toUpperCase(), cs = String((w && w.cs) || cd.cs || '').toUpperCase();
+      var fn = String(cd.num || (cd.fid && boardNumByFid.get(String(cd.fid).toLowerCase())) || (cs && !w ? csNum(cs) : '') || '').toUpperCase();
       if (!w && fid) w = { id: fid, hex: '', reg: reg, cs: cs, dep: Number(cd.atd) || 0, fr24: true, live: !!cd.live };
       return { w: w, reg: CARD_REG_RE.test(reg) ? reg : '', fn: CARD_FN_RE.test(fn) ? fn : '' };
     }
@@ -7254,6 +7335,13 @@
           pb.parentNode.insertBefore(pick, pb);
         }
         if (w && !card.querySelector('.tl-card-share') && !cardHasId(card, 'share') && !cardHas(card, /^share$/i)) { var sh = cardItem(pb, 'Share', CARD_SHARE_ICON, 'tl-card-share'); pb.parentNode.insertBefore(sh, pb.nextSibling); }
+        // (1.4.5: "Flight info - <number>" where FR24's card leaves it out - an on-ground card of a flight it lists by its
+        // callsign: after its "Aircraft info", as FR24's own card has it)
+        if (f.fn && !card.querySelector('.tl-card-fi') && !cardHasId(card, 'flight-info') && !cardHas(card, /^flight info\b/i)) {
+          var fi = cardItem(pb, 'Flight info - ' + f.fn, CARD_FI_ICON, 'tl-card-fi'); fi.dataset.tlFn = f.fn;
+          var ai = card.querySelector('[data-testid="flight-actions__action-aircraft-info"]');
+          if (ai && ai.parentNode === pb.parentNode) pb.parentNode.insertBefore(fi, ai.nextSibling); else pb.parentNode.insertBefore(fi, pb.parentNode.firstElementChild);
+        }
         // (where FR24's own card has them: the aircraft's, then the flight number's, before Download)
         var dlEl = card.querySelector('.tl-card-dl') || card.querySelector('[data-testid="flight-actions__action-download_csv_kml"]'), anchor = dlEl && dlEl.parentNode === pb.parentNode ? dlEl : pb;
         [['aircraft', f.reg, 'bookmark-aircraft'], ['flights', f.fn, 'bookmark-flight']].forEach(function (b) {
@@ -7269,10 +7357,12 @@
     function cardShareUrl2(w) { return w && w.fr24 && w.live && w.id > 0 ? location.origin + '/' + encodeURIComponent(String(w.cs || w.reg || 'flight').replace(/[^A-Za-z0-9-]/g, '')) + '/' + Number(w.id).toString(16) : cardShareUrl(w); }
     document.addEventListener('click', function (ev) {
       var t = ev.target && ev.target.nodeType === 1 ? ev.target : ev.target && ev.target.parentElement; if (!t || !t.closest) return;
-      var it = t.closest('.tl-card-dl, .tl-card-share, .tl-card-dlpick button, .tl-card-bm'); if (!it) return;
+      var it = t.closest('.tl-card-dl, .tl-card-share, .tl-card-dlpick button, .tl-card-bm, .tl-card-fi'); if (!it) return;
       var card = it.closest('[id^="airport_schedule_"], [data-testid^="airport-panel__schedules__flight__"]'); if (!card) return;
       ev.preventDefault(); ev.stopImmediatePropagation();
       if (it.classList.contains('tl-card-bm')) { cardBm(it); return; }
+      // (the flight number's page, as FR24's own item opens it: in a new tab)
+      if (it.classList.contains('tl-card-fi')) { var fnv = String(it.dataset.tlFn || '').toLowerCase(); if (/^[a-z0-9]{3,9}$/.test(fnv)) window.open(location.origin + '/data/flights/' + fnv, '_blank', 'noopener'); return; }
       var w = cardFacts(card).w; if (!w) return;
       if (it.classList.contains('tl-card-share')) { cardShare(w); return; }
       if (it.classList.contains('tl-card-dl')) { var pk = it.nextElementSibling; if (pk && pk.classList.contains('tl-card-dlpick')) pk.style.display = pk.style.display === 'none' ? 'flex' : 'none'; return; }
@@ -7798,6 +7888,7 @@
       else if (d.__tweeksLadd === 'lastSq') onLastSq(d);
       else if (d.__tweeksLadd === 'rwyGot') onRwyGot(d);
       else if (d.__tweeksLadd === 'endsGot') onEndsGot(d);
+      else if (d.__tweeksLadd === 'csNumGot') onCsNumGot(d);
       else if (d.__tweeksLadd === 'rwyApGot') onRwyApGot(d);
       else if (d.__tweeksLadd === 'cardRwyGot') onCardRwyGot(d);
       else if (d.__tweeksLadd === 'pbRelatedGot') onPbRelatedGot(d);
@@ -7913,6 +8004,6 @@
       return { req: req, resp: resp, stats: function () { return stats; }, v: 1 };
     })();
     window[NS] = { resolved: resolved, routes: routes, naRecs: naRecs, naRoutes: naRoutes, telem: telem, hist: hist, lastPos: lastPos, photoCache: photoCache, psCache: psCache, stats: stats, fetchPhotos: fetchPhotos, hello: function () { post('ready', { oaWant: oaWant, stats: stats, feedReady: !!feedHeaders, v: BRIDGE_V }); }, v: BRIDGE_V };
-    if (window.__tlTestHook) try { window.__tlTestHook({ clm: clm, clmOp: clmOp, clmSet: clmSet, clmLitAt: clmLitAt, clmLitJson: clmLitJson, clmSun: clmSun, clmRing: clmRing, clmNum: clmNum, clmCol: clmCol, clmStyles: clmStyles, clmColFn: clmColFn, clmChunk: clmChunk, mxPbRelPut: mxPbRelPut, mxPbVeilFail: mxPbVeilFail, cardItem: cardItem, cardPbItem: cardPbItem, mxPbPhoneUrl: mxPbPhoneUrl, iconNote: iconNote, iconFor: iconFor, mxPbFlightMsg: mxPbFlightMsg, mxPbTag: mxPbTag, mxPbRunways: mxPbRunways, mxPbBadges: mxPbBadges, noteCard: noteCard, cardExtras: cardExtras, cardFacts: cardFacts, bmOn: bmOn, bmStore: bmStore, trailFull: trailFull, bgFollowTrail: bgFollowTrail, feedHdrSaved: feedHdrSaved, clmGPath: clmGPath, mxPbVeilOn: mxPbVeilOn, mxPbVeilOff: mxPbVeilOff, mxPbLogId: mxPbLogId, mxPbLinkId: mxPbLinkId, mxPbEnrich: mxPbEnrich, mxPbInfo: mxPbInfo, mxPbBackLabel: mxPbBackLabel, mxPbBackTo: mxPbBackTo, mxSec: mxSec, csOf: csOf, patchTopFlights: patchTopFlights, onTopGot: onTopGot, topNames: topNames, fillFlightList: fillFlightList, routeRows: routeRows, liveDestFix: liveDestFix, hist: hist, preloaded: function () { return preloaded; }, parse: parse, photoFits: photoFits, makerOf: makerOf, patchFollow: patchFollow, patchFlightMsg: patchFlightMsg, pushFollow: pushFollow, followSt: function () { return followSt; }, setFollowSt: function (s) { followSt = s; }, shownPhotos: shownPhotos, photoCache: photoCache, FOLLOW: FOLLOW, DETAILS: DETAILS, fLen: fLen, fStr: fStr, fVar: fVar, patchFlight: patchFlight, patchLiveFeed: patchLiveFeed, fr24Named: fr24Named, psState: function () { return { q: psQ.length, busy: psBusy, last: psLast, blockedFor: Math.max(0, psBlockedUntil - Date.now()), pri: Array.from(psPri), jobs: photoJobs.size, head: psQ.slice(0, 3).map(function (j) { return j.hex; }) }; }, acceptPubTel: acceptPubTel, pubTelFor: pubTelFor, fillNativeCard: fillNativeCard, regsOfCallsign: regsOfCallsign, categoryOf: categoryOf, placeShort: placeShort, nativeFill: nativeFill, natInfo: natInfo, addArch: addArch, acceptBoardArch: acceptBoardArch, telem: telem, b64Encode: b64Encode, b64DecodeInto: b64DecodeInto, frameHeader: frameHeader, concat: concat, varintInt32: varintInt32, PLAYBACK: PLAYBACK, patchPlayback: patchPlayback, patchPlaybackRequest: patchPlaybackRequest, pbRoutes: pbRoutes, pbTelAt: pbTelAt, setPbTrace: function (t) { pbTrace = t; }, patchList: patchList, acceptSites: acceptSites, listSig: listSig, mergeRoutes: mergeRoutes, applyRoutes: applyRoutes, routesAdd: routesAdd, applyAirport: applyAirport, applyBoardPage: applyBoardPage, applyStats: applyStats, mergeFlights: mergeFlights, apData: apData, telAt: telAt, noteTelem: noteTelem, pbTraceOf: function () { return pbTrace; }, logoOf: logoOf, archDetail: archDetail, tsOf: tsOf, noteAirportJson: noteAirportJson, rwyOf: rwyOf, rwyPanel: rwyPanel, panelTick: panelTick, panelData: panelData, promoSlots: promoSlots, acceptAirportPanel: acceptAirportPanel, unlockRunways: unlockRunways, mvRows: mvRows, mvKept: mvKept, dayOf: dayOf, pbPanelTick: pbPanelTick, logoFix: logoFix, liveEntries: liveEntries, pbPos: pbPos, unlockFeed: unlockFeed, derivedVs: derivedVs, altHist: altHist, acceptAir: acceptAir, airCache: airCache, flushAir: flushAir, airWant: function () { return airWant; }, lastPos: lastPos, resolved: resolved, stats: stats, pbFind: pbFind, inBar: inBar, pbBlk: pbBlk, cardInfo: cardInfo, boardRowsSeen: boardRowsSeen, archById: archById, placeBoard: placeBoard, stopBoardHold: stopBoardHold, needBoardArch: needBoardArch, mx: mx, mxPatchCore: mxPatchCore, mxAuth: mxAuth, mxNatList: mxNatList, mxTrackOk: mxTrackOk, stripRestriction: stripRestriction, mxBmMerge: mxBmMerge, mxBmItem: mxBmItem, mxMonTile: mxMonTile, mxMonOr: mxMonOr, mxPinVer: mxPinVer, mxAirportHistory: mxAirportHistory, mxHistItems: mxHistItems, mxTrackFile: mxTrackFile, mxDataTick: mxDataTick, mxPbProps: mxPbProps, mxPbShow: mxPbShow, mxPbStandIn: mxPbStandIn, mxPbReadAt: mxPbReadAt, mxPbStand: mxPbStand, mxBoardRwy: mxBoardRwy, reqIdOf: reqIdOf, mxPbOpen: mxPbOpen, mxPbTake: mxPbTake, setNav: function (f) { mxNav = f; }, mxPbAway: mxPbAway, mxLegacyPbJson: mxLegacyPbJson, mxLegacyPb: mxLegacyPb, mxPbFlags: mxPbFlags, mxPbSynId: mxPbSynId, mxPbParam: mxPbParam, setPbWanted: function (v) { mxPbWanted = v; }, mxPlans: function () { return mxPlans; }, mxLiveRunways: mxLiveRunways, mxRwy: mxRwy, mxSetApply: mxSetApply, mxSetNote: mxSetNote, mxSetKept: mxSetKept, mxLastClicked: mxLastClicked, mxLcList: mxLcList, onLcClick: onLcClick, mxLcFill: mxLcFill, cardRwy: cardRwy, naEndsFill: naEndsFill, onEndsGot: onEndsGot, naEnds: naEnds, boardWant: boardWant, mxLegacyImages: mxLegacyImages, rwyInUse: rwyInUse, windOfText: windOfText, mxRwyAirport: mxRwyAirport, mxRwyByHex: mxRwyByHex, mxRowHex: mxRowHex, mxDataEnds: mxDataEnds, rwyUsePanel: rwyUsePanel, apWxPanel: apWxPanel, apWxData: apWxData, apWxOf: apWxOf, mxApWxAdd: mxApWxAdd, vsNoLock: vsNoLock, statsUsage: statsUsage, statsMoves: statsMoves, apDataOf: apDataOf, acceptOa: acceptOa, oaAirportJson: oaAirportJson, oaMap: oaMap, oaRefs: fr24Refs, setOaBase: function (b) { oaBase = b; oaShown = 'x'; }, oaStoreRow: oaStoreRow, setViewBox: function (b) { viewBox = b; }, oaView: oaView, sunTimes: sunTimes, tzText: tzText, panelCodeFields: panelCodeFields, oaLinkPressed: oaLinkPressed, oaRefHref: oaRefHref, acceptOaOne: acceptOaOne, oaLost: function () { return oaLost; }, acceptOaFrom: acceptOaFrom, oaCodeLine: oaCodeLine, noteFr24Codes: noteFr24Codes, oaDupe: oaDupe, dirTick: dirTick, acceptOaDir: acceptOaDir, searchMerge: searchMerge, apSearchMerge: apSearchMerge, oaMatchRows: oaMatchRows, oaOneGet: oaOneGet, oaFillTables: oaFillTables, refOf: refOf, fieldShortName: fieldShortName, closestMerge: closestMerge, heliText: heliText, oaFast: function () { return oaFast; }, setOaNav: function (f) { oaNav = f; }, oaWantNow: function () { return oaWant; }, oaApi: oaApi, oaPageReq: oaPageReq, oaPageOf: oaPageOf, acMerge: acMerge, acStrip: acStrip, acMergeAdd: acMergeAdd, acSig: acSig, acDirFastPage: acDirFastPage, dirFastPage: dirFastPage, dirApply: dirApply, dirKeyOf: dirKeyOf, veilOn: veilOn, veilOff: veilOff, mxBmOaWx: mxBmOaWx, apWxFr24: apWxFr24, bmCodesTick: bmCodesTick, oaIataMode: oaIataMode, acPageReq: acPageReq, acPageOf: acPageOf, acPaginator: acPaginator, acTick: acTick, acceptAcDir: acceptAcDir, acceptAcPage: acceptAcPage, acAskPage: acAskPage, acLinkPressed: acLinkPressed, acceptAcFrom: acceptAcFrom, setAcNav: function (f) { acNav = f; }, acAddGet: acAddGet, acRefGet: acRefGet, statsUnlock: statsUnlock, onApWxGot: onApWxGot, mxStat: function () { return mx; }, mxTracksPac: mxTracksPac, mxPacParse: mxPacParse, mxPacots: mxPacots, acLegDir: acLegDir, acLegPage: acLegPage, acLegTick: acLegTick, acMaker: acMaker, acMakers: acMakers, patchListFor: patchList, listRowsFor: listRowsFor, listApCompact: listApCompact, listUnknown: listUnknown, setPac: function (o) { mxPac = { at: Date.now(), o: o }; }, rwyUseData: rwyUseData, rwyUseWant: rwyUseWant, cardRwyFill: cardRwyFill, rwyUseKept: rwyUseKept, mxLcTick: mxLcTick, mxBmMax: mxBmMax, mxNatParse: mxNatParse, mxAirsigList: mxAirsigList, mxStations: mxStations, mxLightning: mxLightning, mxLx: mxLx, mxFetch: mxFetch, mxWxText: mxWxText, mxWxKind: mxWxKind, mxCsv: mxCsv, patchLiveFeedRequest: patchLiveFeedRequest, mxCats: mxCats, mxOp: mxOp, mxLevels: mxLevels, mxNearest: mxNearest, MX_ICE: MX_ICE, MX_TURB: MX_TURB, mxWafsUrl: mxWafsUrl, routes: routes, setCurFollow: function (id) { curFollowId = id; } }); } catch (e) { /* ignore */ }
+    if (window.__tlTestHook) try { window.__tlTestHook({ clm: clm, clmOp: clmOp, clmSet: clmSet, clmLitAt: clmLitAt, clmLitJson: clmLitJson, clmSun: clmSun, clmRing: clmRing, clmNum: clmNum, clmCol: clmCol, clmStyles: clmStyles, clmColFn: clmColFn, clmChunk: clmChunk, mxPbRelPut: mxPbRelPut, mxPbVeilFail: mxPbVeilFail, cardItem: cardItem, cardPbItem: cardPbItem, mxPbPhoneUrl: mxPbPhoneUrl, iconNote: iconNote, iconFor: iconFor, mxPbFlightMsg: mxPbFlightMsg, mxPbTag: mxPbTag, mxPbRunways: mxPbRunways, mxPbBadges: mxPbBadges, noteCard: noteCard, noteGround: noteGround, noteBoardRows: noteBoardRows, onCsNumGot: onCsNumGot, acceptPhotosDone: acceptPhotosDone, cardExtras: cardExtras, cardFacts: cardFacts, bmOn: bmOn, bmStore: bmStore, trailFull: trailFull, bgFollowTrail: bgFollowTrail, feedHdrSaved: feedHdrSaved, clmGPath: clmGPath, mxPbVeilOn: mxPbVeilOn, mxPbVeilOff: mxPbVeilOff, mxPbLogId: mxPbLogId, mxPbLinkId: mxPbLinkId, mxPbEnrich: mxPbEnrich, mxPbInfo: mxPbInfo, mxPbBackLabel: mxPbBackLabel, mxPbBackTo: mxPbBackTo, mxSec: mxSec, csOf: csOf, patchTopFlights: patchTopFlights, onTopGot: onTopGot, topNames: topNames, fillFlightList: fillFlightList, routeRows: routeRows, liveDestFix: liveDestFix, hist: hist, preloaded: function () { return preloaded; }, parse: parse, photoFits: photoFits, makerOf: makerOf, patchFollow: patchFollow, patchFlightMsg: patchFlightMsg, pushFollow: pushFollow, followSt: function () { return followSt; }, setFollowSt: function (s) { followSt = s; }, shownPhotos: shownPhotos, photoCache: photoCache, FOLLOW: FOLLOW, DETAILS: DETAILS, fLen: fLen, fStr: fStr, fVar: fVar, patchFlight: patchFlight, patchLiveFeed: patchLiveFeed, fr24Named: fr24Named, psState: function () { return { q: psQ.length, busy: psBusy, last: psLast, blockedFor: Math.max(0, psBlockedUntil - Date.now()), pri: Array.from(psPri), jobs: photoJobs.size, head: psQ.slice(0, 3).map(function (j) { return j.hex; }) }; }, acceptPubTel: acceptPubTel, pubTelFor: pubTelFor, fillNativeCard: fillNativeCard, regsOfCallsign: regsOfCallsign, categoryOf: categoryOf, placeShort: placeShort, nativeFill: nativeFill, natInfo: natInfo, addArch: addArch, acceptBoardArch: acceptBoardArch, telem: telem, b64Encode: b64Encode, b64DecodeInto: b64DecodeInto, frameHeader: frameHeader, concat: concat, varintInt32: varintInt32, PLAYBACK: PLAYBACK, patchPlayback: patchPlayback, patchPlaybackRequest: patchPlaybackRequest, pbRoutes: pbRoutes, pbTelAt: pbTelAt, setPbTrace: function (t) { pbTrace = t; }, patchList: patchList, acceptSites: acceptSites, listSig: listSig, mergeRoutes: mergeRoutes, applyRoutes: applyRoutes, routesAdd: routesAdd, applyAirport: applyAirport, applyBoardPage: applyBoardPage, applyStats: applyStats, mergeFlights: mergeFlights, apData: apData, telAt: telAt, noteTelem: noteTelem, pbTraceOf: function () { return pbTrace; }, logoOf: logoOf, archDetail: archDetail, tsOf: tsOf, noteAirportJson: noteAirportJson, rwyOf: rwyOf, rwyPanel: rwyPanel, panelTick: panelTick, panelData: panelData, promoSlots: promoSlots, acceptAirportPanel: acceptAirportPanel, unlockRunways: unlockRunways, mvRows: mvRows, mvKept: mvKept, dayOf: dayOf, pbPanelTick: pbPanelTick, logoFix: logoFix, liveEntries: liveEntries, pbPos: pbPos, unlockFeed: unlockFeed, derivedVs: derivedVs, altHist: altHist, acceptAir: acceptAir, airCache: airCache, flushAir: flushAir, airWant: function () { return airWant; }, lastPos: lastPos, resolved: resolved, stats: stats, pbFind: pbFind, inBar: inBar, pbBlk: pbBlk, cardInfo: cardInfo, boardRowsSeen: boardRowsSeen, archById: archById, placeBoard: placeBoard, stopBoardHold: stopBoardHold, needBoardArch: needBoardArch, mx: mx, mxPatchCore: mxPatchCore, mxAuth: mxAuth, mxNatList: mxNatList, mxTrackOk: mxTrackOk, stripRestriction: stripRestriction, mxBmMerge: mxBmMerge, mxBmItem: mxBmItem, mxMonTile: mxMonTile, mxMonOr: mxMonOr, mxPinVer: mxPinVer, mxAirportHistory: mxAirportHistory, mxHistItems: mxHistItems, mxTrackFile: mxTrackFile, mxDataTick: mxDataTick, mxPbProps: mxPbProps, mxPbShow: mxPbShow, mxPbStandIn: mxPbStandIn, mxPbReadAt: mxPbReadAt, mxPbStand: mxPbStand, mxBoardRwy: mxBoardRwy, reqIdOf: reqIdOf, mxPbOpen: mxPbOpen, mxPbTake: mxPbTake, setNav: function (f) { mxNav = f; }, mxPbAway: mxPbAway, mxLegacyPbJson: mxLegacyPbJson, mxLegacyPb: mxLegacyPb, mxPbFlags: mxPbFlags, mxPbSynId: mxPbSynId, mxPbParam: mxPbParam, setPbWanted: function (v) { mxPbWanted = v; }, mxPlans: function () { return mxPlans; }, mxLiveRunways: mxLiveRunways, mxRwy: mxRwy, mxSetApply: mxSetApply, mxSetNote: mxSetNote, mxSetKept: mxSetKept, mxLastClicked: mxLastClicked, mxLcList: mxLcList, onLcClick: onLcClick, mxLcFill: mxLcFill, cardRwy: cardRwy, naEndsFill: naEndsFill, onEndsGot: onEndsGot, naEnds: naEnds, boardWant: boardWant, mxLegacyImages: mxLegacyImages, rwyInUse: rwyInUse, windOfText: windOfText, mxRwyAirport: mxRwyAirport, mxRwyByHex: mxRwyByHex, mxRowHex: mxRowHex, mxDataEnds: mxDataEnds, rwyUsePanel: rwyUsePanel, apWxPanel: apWxPanel, apWxData: apWxData, apWxOf: apWxOf, mxApWxAdd: mxApWxAdd, vsNoLock: vsNoLock, statsUsage: statsUsage, statsMoves: statsMoves, apDataOf: apDataOf, acceptOa: acceptOa, oaAirportJson: oaAirportJson, oaMap: oaMap, oaRefs: fr24Refs, setOaBase: function (b) { oaBase = b; oaShown = 'x'; }, oaStoreRow: oaStoreRow, setViewBox: function (b) { viewBox = b; }, oaView: oaView, sunTimes: sunTimes, tzText: tzText, panelCodeFields: panelCodeFields, oaLinkPressed: oaLinkPressed, oaRefHref: oaRefHref, acceptOaOne: acceptOaOne, oaLost: function () { return oaLost; }, acceptOaFrom: acceptOaFrom, oaCodeLine: oaCodeLine, noteFr24Codes: noteFr24Codes, oaDupe: oaDupe, dirTick: dirTick, acceptOaDir: acceptOaDir, searchMerge: searchMerge, apSearchMerge: apSearchMerge, oaMatchRows: oaMatchRows, oaOneGet: oaOneGet, oaFillTables: oaFillTables, refOf: refOf, fieldShortName: fieldShortName, closestMerge: closestMerge, heliText: heliText, oaFast: function () { return oaFast; }, setOaNav: function (f) { oaNav = f; }, oaWantNow: function () { return oaWant; }, oaApi: oaApi, oaPageReq: oaPageReq, oaPageOf: oaPageOf, acMerge: acMerge, acStrip: acStrip, acMergeAdd: acMergeAdd, acSig: acSig, acDirFastPage: acDirFastPage, dirFastPage: dirFastPage, dirApply: dirApply, dirKeyOf: dirKeyOf, veilOn: veilOn, veilOff: veilOff, mxBmOaWx: mxBmOaWx, apWxFr24: apWxFr24, bmCodesTick: bmCodesTick, oaIataMode: oaIataMode, acPageReq: acPageReq, acPageOf: acPageOf, acPaginator: acPaginator, acTick: acTick, acceptAcDir: acceptAcDir, acceptAcPage: acceptAcPage, acAskPage: acAskPage, acLinkPressed: acLinkPressed, acceptAcFrom: acceptAcFrom, setAcNav: function (f) { acNav = f; }, acAddGet: acAddGet, acRefGet: acRefGet, statsUnlock: statsUnlock, onApWxGot: onApWxGot, mxStat: function () { return mx; }, mxTracksPac: mxTracksPac, mxPacParse: mxPacParse, mxPacots: mxPacots, acLegDir: acLegDir, acLegPage: acLegPage, acLegTick: acLegTick, acMaker: acMaker, acMakers: acMakers, patchListFor: patchList, listRowsFor: listRowsFor, listApCompact: listApCompact, listUnknown: listUnknown, setPac: function (o) { mxPac = { at: Date.now(), o: o }; }, rwyUseData: rwyUseData, rwyUseWant: rwyUseWant, cardRwyFill: cardRwyFill, rwyUseKept: rwyUseKept, mxLcTick: mxLcTick, mxBmMax: mxBmMax, mxNatParse: mxNatParse, mxAirsigList: mxAirsigList, mxStations: mxStations, mxLightning: mxLightning, mxLx: mxLx, mxFetch: mxFetch, mxWxText: mxWxText, mxWxKind: mxWxKind, mxCsv: mxCsv, patchLiveFeedRequest: patchLiveFeedRequest, mxCats: mxCats, mxOp: mxOp, mxLevels: mxLevels, mxNearest: mxNearest, MX_ICE: MX_ICE, MX_TURB: MX_TURB, mxWafsUrl: mxWafsUrl, routes: routes, setCurFollow: function (id) { curFollowId = id; } }); } catch (e) { /* ignore */ }
     post('ready', { oaWant: oaWant, stats: stats, feedReady: false, v: BRIDGE_V });
   }

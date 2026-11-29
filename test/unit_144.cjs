@@ -207,11 +207,40 @@ const until = async (f, ms) => { for (let i = 0; i < ms / 50; i++) { const v = f
     check('... a flight near midnight: its time on the right day', !!dd && dd.std === day(2026, 7, 3, 23, 30), dd);
     w.close();
   }
+  // ---- an airport board's FR24 airport of a helicopter's end, against its own track (M-SKTO, 27 Nov) -------------------
+  {
+    // (the monitor's FR24 positions of its Truro to Liverpool flight - its first, on the ground at Truro Aerodrome - and of a
+    // flight that began at Perranporth itself; Truro Aerodrome an OurAirports field)
+    // (lists as the script takes them - over 10,000 rows (a shorter one is a download cut short): the rest far away)
+    const OA = { v: 1, at: Date.now(), n: 10002, rows: [[68369834, 'EGHY', 'EGHY', 'Truro Aerodrome', 'Truro', 8663, 50.2784, -5.14229, 127, 'S', 0, 'GB-ENG']] };
+    for (let i = 0; i < 10001; i++) OA.rows.push([20000000 + i, 'ZZ' + i, 'ZZ' + i, 'Far ' + i, 'X', 0, -75 + (i % 100) * 0.05, -170 + Math.floor(i / 100) * 0.5, 0, 'S', 0, 'AQ-U-A']);
+    let CSV = 'id,ident,type,name,latitude_deg,longitude_deg,elevation_ft,continent,iso_country,iso_region,municipality,scheduled_service,icao_code,iata_code,gps_code,local_code\n1,EGHY,small_airport,Truro Aerodrome,50.2784,-5.14229,127,EU,GB,GB-ENG,Truro,no,,,EGHY,\n';
+    for (let i = 0; i < 10001; i++) CSV += `${10 + i},ZZ${i},small_airport,Far ${i},${-75 + (i % 100) * 0.05},${-170 + Math.floor(i / 100) * 0.5},0,AN,AQ,AQ-U-A,X,no,,,ZZ${i},\n`;
+    const raw = (pts) => JSON.stringify({ v: 1, sp: 0, cols: ['t', 'lat', 'lon', 'alt', 'gs', 'trk', 'vr', 'sq', 'gnd'], p: pts });
+    const w = makeWin('https://www.flightradar24.com/', { component: 'MapPage', props: {} }, { answer: u => {
+      if (u.startsWith(MON + '/oaap')) return [5, 200, JSON.stringify(OA)];
+      if (/ourairports-data\/main\/airports\.csv/.test(u)) return [5, 200, CSV];
+      if (u.startsWith(MON + '/fr24raw?f=42c02180')) return [5, 200, raw([[1795789894, 50.27769, -5.14153, 325, 0, 0, null, null, 0], [1795790200, 50.6, -4.9, 3500, 120, 20], [1795795571, 53.33723, -2.83928, 0, 0, 0, null, null, 1]])];
+      if (u.startsWith(MON + '/fr24raw?f=42c02181')) return [5, 200, raw([[1795789894, 50.3312, -5.1784, 319, 0, 0, null, null, 1], [1795795571, 53.33723, -2.83928, 0, 0, 0, null, null, 1]])];
+      if (/flight-playback\.json/.test(u)) return [5, 200, '{}'];
+      return null;
+    } });
+    await sleep(1500);
+    w.postMessage({ __tweeksLadd: 'needEnds', apId: 2002, list: [{ fid: '42c02180', end: 0, t: 1795795571, fa: 8663, h: 1 }, { fid: '42c02181', end: 0, t: 1795795571, fa: 8663, h: 1 }] });
+    const got = await until(() => w.__posted.find(m => m && m.__tweeksLadd === 'endsGot'), 20000);
+    const L = got ? got.list : [];
+    check('M-SKTO from Truro to Liverpool, 27 Nov: FR24\'s "Perranporth" for its origin set right - its own track began on the ground at Truro Aerodrome (an OurAirports field), 6.4 km from Perranporth', L.some(x => x.k === '42c02180:0f' && x.ap === 68369834 && x.fin === 1 && x.a && x.a.icao === 'EGHY'), L);
+    check('... one whose track did begin at FR24\'s airport: FR24\'s stands', L.some(x => x.k === '42c02181:0f' && x.ap === 0 && x.fin === 1), L);
+    check('... only the monitor\'s copy of the track read for these: FR24\'s playback not asked', !w.__asked.some(a => /flight-playback\.json/.test(a.u)));
+    w.close();
+  }
   // ======== the page part ================================================================================================
   {
     const dom = new JSDOM('<!doctype html><html><body><div id="app"></div></body></html>', { url: 'https://www.flightradar24.com/airport/lpl', runScripts: 'dangerously' });
     const w = dom.window, doc = w.document; let H = null; w.__tlTestHook = h => { H = h; };
-    const posted = []; w.postMessage = d => posted.push(d); w.unsafeWindow = w; w.GM_xmlhttpRequest = () => {}; w.fetch = () => Promise.reject(new Error('offline')); w.Response = Response; w.Headers = Headers;
+    const posted = []; w.postMessage = d => posted.push(d); w.unsafeWindow = w; w.GM_xmlhttpRequest = () => {}; w.Response = Response; w.Headers = Headers;
+    // (FR24's own answers: as the test gives them)
+    let fetchImpl = () => Promise.reject(new Error('offline')); w.fetch = function () { return fetchImpl.apply(this, arguments); };
     // (FR24's feed headers kept from its map: the public ones only)
     w.localStorage.setItem('tl.feedHdr1', JSON.stringify({ 'fr24-device-id': 'web-abc', 'fr24-platform': 'web-26', 'x-grpc-web': '1', authorization: 'Bearer x', cookie: 'c' }));
     // (XMLHttpRequest: the requests made, answered by the test)
@@ -276,6 +305,93 @@ const until = async (f, ms) => { for (let i = 0; i < ms / 50; i++) { const v = f
     card2.innerHTML = `<div data-testid="airport-panel__schedules__flight__${row2}"></div><div data-testid="flight-actions">${['bookmark-aircraft', 'bookmark-flight', 'download_csv_kml', 'playback', 'share'].map(k => `<a data-testid="flight-actions__action-${k}" href="#"><svg></svg><span>${k === 'playback' ? 'Playback' : k === 'share' ? 'Share' : k === 'download_csv_kml' ? 'Download CSV/KML' : k}</span></a>`).join('')}</div>`;
     doc.body.appendChild(card2); H.cardExtras();
     check('a card with FR24\'s own bookmark, Download and Share items (a computer): none put in', !card2.querySelector('.tl-card-bm, .tl-card-dl, .tl-card-share'));
+    // ---- (1.4.4) an airport board's row of a helicopter: FR24's own airport of its other end checked against its track ---
+    {
+      const T = Math.floor(Date.now() / 1000) - 3600;
+      const rows = () => [
+        { id: 1, flight: { id: '42c02180', number: null, callsign: 'MSKTO' }, aircraft: { type: 'H160' }, airportId: 8663, status: { name: 'Landed' }, estimatedTime: T },
+        { id: 2, flight: { id: '42a444ba', number: 'FR3731', callsign: 'RYR70PX' }, aircraft: { type: 'B738' }, airportId: 1234, status: { name: 'Landed' }, estimatedTime: T }];
+      const before = posted.length, r1 = rows(); H.naEndsFill(r1, 'arrivals', 2002);
+      const ask = posted.slice(before).find(d => d && d.__tweeksLadd === 'needEnds');
+      check('a board\'s helicopter row with FR24\'s airport for its origin: checked against its own track (FR24\'s airport and "helicopter" sent); an airliner\'s row: FR24\'s left alone', !!ask && ask.list.length === 1 && ask.list[0].fid === '42c02180' && ask.list[0].fa === 8663 && ask.list[0].h === 1 && ask.list[0].end === 0, ask);
+      H.onEndsGot({ list: [{ k: '42c02180:0f', ap: 68369834, fin: 1, a: { name: 'Truro Aerodrome', icao: 'EGHY' } }] });
+      const r2 = rows(); H.naEndsFill(r2, 'arrivals', 2002);
+      check('... the answer (Truro Aerodrome): the row\'s origin set to it at the board\'s next read; the airliner\'s as FR24 gave it', r2[0].airportId === 68369834 && r2[0].__tlFa === 8663 && r2[1].airportId === 1234, r2.map(r => r.airportId));
+      // (the card opened from the row: the same airport)
+      fetchImpl = () => Promise.resolve(new Response(JSON.stringify({ data: { flight: { id: '42c02180', number: null, callsign: 'MSKTO' }, aircraft: { registration: 'M-SKTO', type: 'H160' }, airline: 'Sloane Helicopters', originId: 8663, destinationId: 2002, schedule: {}, status: {}, images: [] } }), { status: 200, headers: { 'content-type': 'application/json' } }));
+      const cj = await (await w.fetch('https://www.flightradar24.com/api/v1/airports/2002/arrivals/5889500001')).json();
+      check('... the card opened from it: the same origin (Truro Aerodrome), its destination as FR24 gave it', cj.data.originId === 68369834 && cj.data.destinationId === 2002, cj.data);
+      fetchImpl = () => Promise.reject(new Error('offline'));
+      H.onEndsGot({ list: [{ k: '42c02181:0f', ap: 0, fin: 1 }] });
+      const r3 = [{ id: 3, flight: { id: '42c02181', number: null }, aircraft: { type: 'H160' }, airportId: 8663, status: { name: 'Landed' }, estimatedTime: T }], b3 = posted.length; H.naEndsFill(r3, 'arrivals', 2002);
+      check('... FR24\'s airport found right: left, and not asked again', r3[0].airportId === 8663 && !posted.slice(b3).some(d => d && d.__tweeksLadd === 'needEnds'));
+      // (a row FR24 gave "N/A", filled here: not taken for FR24's airport at the board's next read)
+      H.onEndsGot({ list: [{ k: '42c02182:0', ap: 68369834, fin: 1, a: { name: 'Truro Aerodrome', icao: 'EGHY' } }] });
+      const r4 = [{ id: 4, flight: { id: '42c02182', number: null }, aircraft: { type: 'H160' }, airportId: null, status: { name: 'Landed' }, estimatedTime: T }];
+      H.naEndsFill(r4, 'arrivals', 2002); const b4 = posted.length; H.naEndsFill(r4, 'arrivals', 2002);
+      check('... a row FR24 gave "N/A" filled here: kept, and not asked about again as if FR24\'s', r4[0].airportId === 68369834 && !posted.slice(b4).some(d => d && d.__tweeksLadd === 'needEnds'));
+    }
+    // ---- (1.4.5) an on-ground card (EI-ENV at Liverpool, "Landed as RYR90RT"): FR24's card there has only "Aircraft info"
+    // and "Playback", and no pictures -------------------------------------------------------------------------------------
+    {
+      const gRow = 5889400001, gUrl = id => 'https://www.flightradar24.com/api/v1/airports/2002/on-grounds/' + id + '/aircraft-images';
+      H.noteGround([{ id: gRow, flight: { id: '42b1c2d3', number: null, callsign: 'RYR90RT' }, aircraft: { registration: 'EI-ENV', type: 'B738' }, landedTime: nowS - 3000 }], 2002);
+      const gCard = doc.createElement('li'); gCard.id = 'airport_schedule_' + gRow;
+      gCard.innerHTML = `<div data-testid="flight-actions"><a data-testid="flight-actions__action-aircraft-info" href="#" role="button"><svg class="w-6 h-6"></svg><span>Aircraft info - EI-ENV</span></a><a data-testid="flight-actions__action-playback" href="#" role="button"><svg class="size-10"></svg><span>Playback</span></a></div>`;
+      doc.body.appendChild(gCard);
+      const b0 = posted.length; H.cardExtras();
+      const gItems = () => [...gCard.querySelectorAll('[data-testid="flight-actions"] > *')].map(e => e.textContent.trim() || e.className);
+      check('an on-ground card: "Bookmark aircraft - EI-ENV", Download CSV/KML and Share put in, in FR24\'s order', JSON.stringify(gItems()) === JSON.stringify(['Aircraft info - EI-ENV', 'Bookmark aircraft - EI-ENV', 'Download CSV/KML', 'CSVKML', 'Playback', 'Share']), gItems());
+      const askCs = posted.slice(b0).filter(d => d && d.__tweeksLadd === 'csNum');
+      check('... its callsign\'s flight number asked of the userscript, once', askCs.length === 1 && askCs[0].cs === 'RYR90RT', askCs);
+      H.cardExtras();
+      check('... and not again', posted.slice(b0).filter(d => d && d.__tweeksLadd === 'csNum').length === 1);
+      H.onCsNumGot({ cs: 'RYR90RT', fn: 'FR5542' });
+      check('... the number come (FR5542): "Flight info - FR5542" after "Aircraft info", "Bookmark flight - FR5542" after the aircraft\'s', JSON.stringify(gItems()) === JSON.stringify(['Aircraft info - EI-ENV', 'Flight info - FR5542', 'Bookmark aircraft - EI-ENV', 'Bookmark flight - FR5542', 'Download CSV/KML', 'CSVKML', 'Playback', 'Share']), gItems());
+      const opened = []; w.open = (u, t) => { opened.push([u, t]); return null; };
+      gCard.querySelector('.tl-card-fi').dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
+      check('... "Flight info" pressed: the flight number\'s page, in a new tab', opened.length === 1 && opened[0][0] === 'https://www.flightradar24.com/data/flights/fr5542' && opened[0][1] === '_blank', opened);
+      const sh0 = shared.length; gCard.querySelector('.tl-card-share').dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
+      check('... Share: the flight\'s playback (it is down)', shared.length === sh0 + 1 && /42b1c2d3/.test(shared[sh0].url) && !/RYR90RT\/42b1c2d3$/.test(shared[sh0].url), shared[sh0]);
+      gCard.querySelector('.tl-card-dlpick button[data-tl-kind="csv"]').dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
+      const gtf = posted.filter(d => d && d.__tweeksLadd === 'trackFile').pop();
+      check('... Download (CSV): FR24\'s track of it asked by its id', !!gtf && gtf.fid === '42b1c2d3' && gtf.file === 'csv', gtf);
+      // (the number from the flight's own arrival row on the board, where there is one: nothing asked)
+      H.noteBoardRows([{ id: 77, flight: { id: '42b1c2d5', number: 'FR1234', callsign: 'RYR12AB' } }], 2002, 'arrivals');
+      H.noteGround([{ id: gRow + 1, flight: { id: '42b1c2d5', number: null, callsign: 'RYR12AB' }, aircraft: { registration: 'EI-DWA' }, landedTime: nowS - 900 }], 2002);
+      const gCard2 = gCard.cloneNode(true); gCard2.id = 'airport_schedule_' + (gRow + 1); gCard2.querySelectorAll('.tl-card-dl, .tl-card-dlpick, .tl-card-share, .tl-card-bm, .tl-card-fi').forEach(e => e.remove());
+      doc.body.appendChild(gCard2); const b2 = posted.length; H.cardExtras();
+      check('an on-ground card of a flight whose arrival is on the board: its number from that row (FR1234), nothing asked', !!gCard2.querySelector('.tl-card-fi') && gCard2.querySelector('.tl-card-fi').dataset.tlFn === 'FR1234' && !posted.slice(b2).some(d => d && d.__tweeksLadd === 'csNum'));
+      // (its pictures: FR24 has none - the aircraft's own, asked by its registration)
+      const pic = { large: 'https://cdn.jetphotos.com/full/6/12345_1700000000.jpg', medium: 'https://cdn.jetphotos.com/400/6/12345_1700000000.jpg', thumb: 'https://cdn.jetphotos.com/200/6/12345_1700000000.jpg', credit: 'A. Spotter', link: 'https://www.jetphotos.com/photo/12345' };
+      fetchImpl = () => Promise.resolve(new Response(JSON.stringify({ data: { images: [] } }), { status: 200, headers: { 'content-type': 'application/json' } }));
+      const b3 = posted.length, pr = w.fetch(gUrl(gRow)); await sleep(30);
+      const askP = posted.slice(b3).find(d => d && d.__tweeksLadd === 'needPhotos');
+      check('the on-ground card\'s pictures, none of FR24\'s: the aircraft\'s asked of the userscript by its registration', !!askP && askP.reg === 'EI-ENV' && !askP.hex, askP);
+      H.acceptPhotosDone({ hex: '', reg: 'EI-ENV', photos: [pic] });
+      const jr = await (await pr).json();
+      check('... answered with them, in FR24\'s shape (url, thumbnail, copyright, link)', jr && jr.data && jr.data.images.length === 1 && jr.data.images[0].url === pic.large && jr.data.images[0].thumbnail === pic.thumb && jr.data.images[0].copyright === 'A. Spotter' && jr.data.images[0].link === pic.link, jr);
+      const t3 = Date.now(), jr2 = await (await w.fetch(gUrl(gRow))).json();
+      check('... asked again: at once, from what came', jr2.data.images.length === 1 && Date.now() - t3 < 500);
+      // (FR24's own pictures: left as FR24 gave them)
+      fetchImpl = () => Promise.resolve(new Response(JSON.stringify({ data: { images: [{ url: 'https://cdn.jetphotos.com/full/1/1.jpg', thumbnail: 'https://cdn.jetphotos.com/200/1/1.jpg', copyright: 'FR24', link: 'https://www.jetphotos.com/photo/1' }] } }), { status: 200, headers: { 'content-type': 'application/json' } }));
+      const jr3 = await (await w.fetch(gUrl(gRow + 1))).json();
+      check('... where FR24 has its own: FR24\'s', jr3.data.images.length === 1 && jr3.data.images[0].copyright === 'FR24');
+      // (a row of the monitor's on-ground list - FR24 has no such row: the aircraft's pictures by its address)
+      const mRow = 40000000000 + 0x4ca9f1;
+      H.noteGround([{ id: mRow, flight: { id: null, number: null, callsign: 'EIABC' }, aircraft: { registration: 'EI-ABC' }, landedTime: nowS - 600, __tlHex: '4ca9f1' }], 2002);
+      let asked = 0; fetchImpl = () => { asked++; return Promise.reject(new Error('not FR24\'s')); };
+      const b4 = posted.length, pr4 = w.fetch(gUrl(mRow)); await sleep(30);
+      const askH = posted.slice(b4).find(d => d && d.__tweeksLadd === 'needPhotos');
+      check('a row of the monitor\'s on-ground list: its pictures asked by its address (FR24 not asked)', !!askH && askH.hex === '4ca9f1' && !asked, askH);
+      H.acceptPhotosDone({ hex: '4ca9f1', photos: [pic] });
+      const jr4 = await (await pr4).json();
+      check('... answered with them', jr4.data.images.length === 1 && jr4.data.images[0].url === pic.large, jr4);
+      // (no pictures anywhere: an empty list within three seconds, as FR24 answers none)
+      const pr5 = w.fetch(gUrl(gRow + 1).replace(/\d+(?=\/aircraft-images)/, String(40000000000 + 0x4ca9f2))); const t5 = Date.now();
+      const jr5 = await (await pr5).json();
+      check('... none known of the aircraft at all: an empty list at once', jr5.data.images.length === 0 && Date.now() - t5 < 3500);
+    }
     // ---- the playback map's night: a ring about a pole closed along the map's edge in steps ----------------------------
     w.google = { maps: { LatLng: function (a, o) { this.a = a; this.o = o; } } };
     const ring = H.clmGPath([[-180, 60], [-90, 62], [0, 64], [90, 62], [180, 60], [180, -85.051129], [-180, -85.051129]]);

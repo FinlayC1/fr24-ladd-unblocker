@@ -1141,8 +1141,18 @@
   }
   // the page wants pictures of an aircraft (a board card, a search card, a board row): the same pipeline, JetPhotos first
   function onNeedPhotos(d) {
-    const hex = String(d.hex || '').toLowerCase(); if (!/^[0-9a-f]{6}$/.test(hex)) return;
-    const done = photos => postToPage('photosDone', { hex, photos: goodPhotos(photos).map(cleanPhoto) });
+    let hex = String(d.hex || '').toLowerCase(); const reg = clean(d.reg).toUpperCase();
+    // (1.4.5: by its registration alone - FR24's on-ground rows give no address: the address the registers give it, else
+    // JetPhotos by the registration; the answer names the registration asked by)
+    if (!/^[0-9a-f]{6}$/.test(hex) && /^[A-Z0-9-]{2,10}$/.test(reg)) {
+      hex = clean((store.byReg(reg) || {}).hex).toLowerCase();
+      if (!/^[0-9a-f]{6}$/.test(hex)) {
+        fetchJetphotos(reg, !!d.pri).then(r => postToPage('photosDone', { hex: '', reg, photos: goodPhotos((r && r.photos) || []).map(cleanPhoto) }), () => postToPage('photosDone', { hex: '', reg, photos: [] }));
+        return;
+      }
+    }
+    if (!/^[0-9a-f]{6}$/.test(hex)) return;
+    const done = photos => postToPage('photosDone', Object.assign({ hex, photos: goodPhotos(photos).map(cleanPhoto) }, reg && !d.hex ? { reg } : {}));
     let rec = null; for (const r of live.values()) if (r.hex === hex) { rec = r; break; }
     if (!rec) { const hx = store.getHex(hex); if (hx && hx.photoV === PHOTO_V && ((hx.photos || []).some(isJp) || now() - (hx.photoAt || 0) < 864e5)) return done(hx.photos); rec = Object.assign({ hex, reg: clean(d.reg).toUpperCase() }, hx || {}); }
     const jpRetry = rec.jpFailAt && now() - rec.jpFailAt > 600000 && !(rec.photos || []).some(isJp);
