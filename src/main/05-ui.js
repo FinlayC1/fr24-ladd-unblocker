@@ -564,15 +564,36 @@ div:has(>[data-testid="floating-button-wrapper__upgrade"]:only-child){display:no
   // (1.4.3) FR24's note under its search results - "You can visit our blog for a complete guide to using search." - taken
   // away wherever the search box is (the map, the data pages, the player, the app): the box around it, its text and
   // nothing else
+  // (1.4.6: only the note's own box - its words and an icon beside them - never a box it sits in alone. FR24 shows the note
+  // with no results yet - the phone's search page as it opens, the dropdown before its first answer - and the box round it
+  // then was the results' own box, empty: hidden with the note, the results FR24 then drew in it were never seen. On a
+  // phone the search found nothing at all, on a computer now and then. A box hidden here that has anything else in it now
+  // is shown again)
   const SEARCH_BLOG = /visit\s+our\s+blog\b[\s\S]{0,80}\bguide\s+to\s+using\s+search/i;
+  const SEARCH_BOX_SEL = '[data-testid^="search"], [role="listbox"], [role="dialog"], [role="list"], [role="option"]';
+  // (the note's words, no more than 160 letters, its one link - no results, list, field or button, and not one of FR24's own
+  // named parts of the search)
+  function blogOnly(x) {
+    if (!x || x === document.body || x === document.documentElement || x.nodeType !== 1) return false;
+    const t = (x.textContent || '').trim();
+    return SEARCH_BLOG.test(t) && t.length < 160 && x.querySelectorAll('a').length === 1 && !x.matches(SEARCH_BOX_SEL) && !x.querySelector(SEARCH_BOX_SEL + ', input, button, textarea, select, ul, ol, li');
+  }
+  // (a part of the note's box beside its words: its icon - a letter or two, no link)
+  const notePart = x => (x.textContent || '').trim().length <= 3 && !x.querySelector('a, input, button') && x.tagName !== 'A';
   function hideSearchBlog(scope) {
-    if (!opt.on || !scope) return 0;
+    if (!scope) return 0;
+    // (hidden before and no longer the note's alone - FR24 has put its results or anything else in it: shown again)
+    for (const el of document.querySelectorAll('[data-tl-search-blog]')) if (!opt.on || !blogOnly(el)) { el.style.removeProperty('display'); delete el.dataset.tlSearchBlog; }
+    if (!opt.on) return 0;
     let n = 0;
     for (const a of scope.querySelectorAll('a[href*="blog"]')) {
-      let el = a.parentElement; if (!el || !SEARCH_BLOG.test(el.textContent || '')) continue;
-      // (up to the note's own box: the one whose text is the note's alone - its one link, no results, nothing else)
-      const own = x => !!x && x !== scope && x !== document.body && SEARCH_BLOG.test(x.textContent || '') && (x.textContent || '').trim().length < 160 && x.querySelectorAll('a').length === 1 && !x.querySelector('[data-testid^="search__result"], input, button');
-      for (let i = 0; i < 5 && own(el.parentElement); i++) el = el.parentElement;
+      let el = a.parentElement; if (!blogOnly(el) || el === scope) continue;
+      // (up to the note's own box: one that holds the note and its icon - never a box with the note alone in it)
+      for (let i = 0; i < 3; i++) {
+        const up = el.parentElement;
+        if (!up || up === scope || !blogOnly(up) || up.children.length < 2 || [...up.children].some(c => c !== el && !notePart(c))) break;
+        el = up;
+      }
       if (el.dataset.tlSearchBlog) continue;
       el.dataset.tlSearchBlog = '1'; el.style.setProperty('display', 'none', 'important'); n++;
     }
@@ -616,7 +637,8 @@ div:has(>[data-testid="floating-button-wrapper__upgrade"]:only-child){display:no
     for (let t = w.nextNode(); t; t = w.nextNode()) {
       if (!OG_PROMO.test(t.nodeValue || '')) continue;
       let box = t.parentElement;
-      for (let up = t.parentElement, i = 0; up && up !== scope && i < 6; up = up.parentElement, i++) if (up.querySelector('button, a') && (up.textContent || '').length < 600) { box = up; break; }
+      // (1.4.6: never a box with the list's rows in it - a short list beside the note is not the note's box)
+      for (let up = t.parentElement, i = 0; up && up !== scope && i < 6; up = up.parentElement, i++) { if (up.querySelector('li, [data-testid^="airport-panel__schedules"], [id^="airport_schedule_"]')) break; if (up.querySelector('button, a') && (up.textContent || '').length < 600) { box = up; break; } }
       if (box && !box.dataset.tlOgPromo) { box.dataset.tlOgPromo = '1'; box.style.setProperty('display', 'none', 'important'); n++; }
     }
     return n;

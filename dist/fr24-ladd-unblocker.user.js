@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Flightradar24 LADD / N-A Unblocker (feed-level)
 // @namespace    tweeks.io
-// @version      1.4.5
+// @version      1.4.6
 // @description  Identifies every LADD / N/A / blocked military aircraft on Flightradar24 from public ADS-B, and injects callsign, registration, operator, age, country, MSN, squawk, vertical speed, GPS altitude, airspeeds, wind, photos, a reasoned origin/destination with a wind-corrected ETA (also for ordinary flights FR24 shows as N/A - military, private, GA, helicopters, with private landing sites; learned from 63 days of every aircraft worldwide, with live weather and closures), airport-board entries and a rebuilt 7-month flight log straight into FR24's own data - so it all renders like normal FR24 traffic.
 // @author       Finlay Clarke
 // @updateURL    https://raw.githubusercontent.com/FinlayC1/fr24-ladd-unblocker/main/dist/fr24-ladd-unblocker.user.js
@@ -100,7 +100,7 @@
   function pageInterceptor() {
     'use strict';
     var NS = '__tweeksLaddBridge';
-    var BRIDGE_V = "1.4.5";
+    var BRIDGE_V = "1.4.6";
     if (window[NS]) { try { window[NS].hello(); } catch (e) { /* ignore */ } return; }
     // the switches of the LADD Unblock window (the userscript's; kept in localStorage, so known here at document start,
     // and updated by an 'opts' message when one is changed): everything off - nothing of this part is installed but the
@@ -1865,13 +1865,13 @@
         : route.landed ? { name: 'landed', color: 'green', isAmbiguous: false, live: false }
         : { name: 'estimated', color: sure ? 'green' : 'yellow', isAmbiguous: !sure, live: true };
       return { aircraftType: rec.type || '', airline: rec.operatorName || rec.owner || (rec.mil ? 'Military' : 'Private owner'), airlineId: rec.operatorId || null, airportId: (dep ? route.destId : route.originId) || null, divertedToId: null,
-        estimatedTime: est || sched || null, flight: { callsign: label, id: id.toString(16), number: null }, id: 9000000000 + id, runway: null, scheduledTime: sched || est || null, status: st, __tlAdded: true };
+        estimatedTime: est || sched || null, flight: { callsign: label, id: id.toString(16), number: csNum(label) || null }, id: 9000000000 + id, runway: null, scheduledTime: sched || est || null, status: st, __tlAdded: true };
     }
     function boardDetailFor(id, rec, route, kind, apId, photos) {
       var label = csOf(rec), dep = kind === 'departures';
       var row = boardRowFor(id, rec, route, kind, apId);
       return { data: { aircraft: { category: categoryOf(rec), name: rec.desc || rec.type || null, registration: rec.reg || null, type: rec.type || null }, airline: rec.operatorName || rec.owner || (rec.mil ? 'Military' : 'Private owner'), airlineId: rec.operatorId || null,
-        destinationId: route.destId || (dep ? null : apId), divertedToId: null, flight: { callsign: label, id: id.toString(16), number: null }, id: 9000000000 + id,
+        destinationId: route.destId || (dep ? null : apId), divertedToId: null, flight: { callsign: label, id: id.toString(16), number: row.flight.number }, id: 9000000000 + id,
         images: (photos || []).slice(0, 3).map(boardImage), locationInfo: { belt: null, gate: null, terminal: null }, originId: route.originId || (dep ? apId : null),
         runways: { arrival: { name: null, upsell: false }, departure: { name: null, upsell: false } },
         // scheduled times only from a filed plan (route.std/sta); nothing is invented for a private flight
@@ -2017,6 +2017,8 @@
     function acceptBoardArch(d) {
       var apId = Number(d.apId); if (!apId) return;
       var a = { arr: Array.isArray(d.arr) ? d.arr : [], dep: Array.isArray(d.dep) ? d.dep : [], at: Date.now() }, had = boardArch.get(apId);
+      // (1.4.6: how many rows have a flight number or scheduled times - those that came later, the board read again with them)
+      a.fill = archFill(a.arr) + archFill(a.dep);
       boardArch.set(apId, a);
       var w = archWait.get(apId) || []; archWait.delete(apId); w.forEach(function (fn) { try { fn(a); } catch (e) { /* ignore */ } });
       // (rows added while the board is open: FR24's own re-read shows them)
@@ -2025,7 +2027,7 @@
       // (1.1.2: rows that keep coming - FR24's schedule read, flight-number lookups - redrawn once they have settled, three
       // seconds with nothing new, and not more than every 30 s: each redraw of a week's list was the board building
       // itself again a piece at a time)
-      if (curBoard && curBoard.apId === apId && (!had || had.arr.length !== a.arr.length || had.dep.length !== a.dep.length)) {
+      if (curBoard && curBoard.apId === apId && (!had || had.arr.length !== a.arr.length || had.dep.length !== a.dep.length || had.fill !== a.fill)) {
         if (!had) { archRefreshAt = Date.now(); refreshBoardSoon(); }
         else {
           if (archRefreshT && Date.now() - archRefreshSince < 30000) { oClearTimeout(archRefreshT); archRefreshT = 0; }
@@ -2033,6 +2035,7 @@
         }
       }
     }
+    function archFill(rows) { var n = 0; for (var i = 0; i < rows.length; i++) { var r = rows[i]; if (r && (r.num || r.std || r.sta)) n++; } return n; }
     function archRow(r, kind, apId) {
       // (FR24's own row of the flight, kept as FR24 served it or converted field for field: exactly what its board shows)
       if (r.nat && r.nat.id && r.nat.scheduledTime) { archById.set(r.nat.id, { r: r, kind: kind, apId: apId, fid: r.nat.flight && r.nat.flight.id || ('c' + (hashStr(r.k) % 0x0fffffff).toString(16)), own: !(r.nat.flight && r.nat.flight.id) }); if (archById.size > 8000) archById.delete(archById.keys().next().value); return Object.assign({}, r.nat, { __tlAdded: true, __tlArch: true }); }
@@ -2228,7 +2231,8 @@
           // (a scheduled time only where FR24's own schedule had one: nothing is invented for a private flight)
           // (1.2.7: and the other end's actual time, as kept - an arrival's take-off, a departure's landing: M-PORT's card
           // said "Actual departure N/A" with its take-off from Helsinki known)
-          schedule: { ata: !dep && r.st === 'landed' ? (r.est || r.t) : dep && Number(r.t2) > 0 ? Number(r.t2) : null, atd: dep && r.st === 'departed' ? (r.est || r.t) : !dep && Number(r.t2) > 0 ? Number(r.t2) : null, eta: !dep && r.st === 'estimated' ? (r.est || null) : null, etd: null, sta: !dep && own ? (r.sch || null) : null, std: dep && own ? (r.sch || null) : null },
+          // (1.4.6: a rebuilt row given its flight number: both scheduled times, as FR24's schedules of that number had them)
+          schedule: { ata: !dep && r.st === 'landed' ? (r.est || r.t) : dep && Number(r.t2) > 0 ? Number(r.t2) : null, atd: dep && r.st === 'departed' ? (r.est || r.t) : !dep && Number(r.t2) > 0 ? Number(r.t2) : null, eta: !dep && r.st === 'estimated' ? (r.est || null) : null, etd: null, sta: !dep && own ? (r.sch || null) : !own && Number(r.sta) > 0 ? Number(r.sta) : null, std: dep && own ? (r.sch || null) : !own && Number(r.std) > 0 ? Number(r.std) : null },
           status: { name: r.st || (dep ? 'departed' : 'landed'), color: r.col || 'green', isAmbiguous: false, live: false } }, __tlAdded: true });
       });
     }
@@ -6667,7 +6671,7 @@
           var mine = askSearch(q);     // (asked of the userscript at once, answered while FR24's own search runs)
           return p.then(function (res) {
             // (a route FR24 has nothing for - or no answer at all: the flights worked out here on it, on their own)
-            if (!res.ok) return /^[A-Z0-9]{3,4}\s*[-–—>/]\s*[A-Z0-9]{3,4}$/.test(q) ? mine.then(function (ans) { var rr = routeRows(ans && ans.live), sc = rr.length ? ((ans && ans.rows) || []).filter(function (r) { return r && r.type === 'schedule'; }) : []; if (!rr.length) return res; stats.searchHits += rr.length + sc.length; return jsonResponse(null, { results: rr.concat(sc), stats: { total: { all: rr.length + sc.length, live: rr.length, schedule: sc.length }, count: { live: rr.length, schedule: sc.length } } }); }) : res;
+            if (!res.ok) return /^[A-Z0-9]{3,4}\s*[-–—>/]\s*[A-Z0-9]{3,4}$/.test(q) ? mine.then(function (ans) { var rr = routeRows(ans && ans.live), sc = rr.length ? ((ans && ans.rows) || []).filter(function (r) { return r && r.type === 'schedule'; }) : []; if (!rr.length) return res; stats.searchHits += rr.length + sc.length; return jsonResponse(null, { results: rr.concat(sc), stats: { total: { all: rr.length + sc.length, live: rr.length, schedule: sc.length }, count: { live: rr.length, schedule: sc.length } } }); }).catch(function () { return res; }) : res;
             return Promise.all([res.clone().json(), mine]).then(function (both) {
               // (1.2.1: the live flights FR24 lists with no route - every page, not the map's alone, where none of them is
               // in view: "N/A - N/A" on a data page - their routes from the monitor's own calculation first, a moment at most)
@@ -6702,7 +6706,7 @@
               try { add.concat(more).forEach(function (r) { var t = r.type; j.stats.count[t] = (j.stats.count[t] || 0) + 1; j.stats.total[t] = (j.stats.total[t] || 0) + 1; j.stats.total.all = (j.stats.total.all || 0) + 1; }); } catch (e) { /* ignore */ }
               stats.searchHits += add.length + more.length;
               return jsonResponse(res, j);
-            }, function () { return res; });
+            }, function () { return res; }).catch(function (e) { stats.errors++; stats.lastError = String(e); return res; });   // (1.4.6: anything that fails here: FR24's own answer, never none)
           });
         }
         // detail card of a real FR24 row for a blocked flight: fill what FR24 left empty
@@ -6901,7 +6905,7 @@
               return oaP.then(function (rows) {
                 if (!rows.length || !res || !res.ok) return res;
                 return res.clone().json().then(function (j) { var o = searchMerge(j, rows, q); if (o) stats.oaSearch = (stats.oaSearch || 0) + 1; return o ? jsonResponse(res, o) : res; }, function () { return res; });
-              });
+              }).catch(function (e) { stats.errors++; stats.lastError = String(e); return res; });
             });
           }
         }
@@ -7407,6 +7411,8 @@
       var cs = String((d && d.cs) || '').toUpperCase(), fn = String((d && d.fn) || '').toUpperCase();
       if (!cs || !/^[A-Z0-9]{2,3}\d{1,5}[A-Z]?$/.test(fn)) return;
       csNums.set(cs, fn); try { cardExtras(); } catch (e) { stats.errors++; stats.lastError = String(e); }
+      // (1.4.6: a flight followed here on the open board - its row shows the number)
+      if (curBoard && curBoard.kind !== 'on-grounds') { var on = false; resolved.forEach(function (rec) { if (!on && String(csOf(rec) || '').toUpperCase() === cs) on = true; }); if (on) refreshBoardSoon(); }
     }
     function cardFacts(card) {
       var w = null; try { w = boardWant(card); } catch (e) { w = null; }
@@ -10982,7 +10988,7 @@
   // ------------------------------------------------------------------------------------------------------------
   // PART 2 â€” RESOLVER, ROUTE ENGINE, ENRICHMENT, PANEL (runs in the userscript context)
   // ------------------------------------------------------------------------------------------------------------
-  const VERSION = '1.4.5';
+  const VERSION = '1.4.6';
   // The switches of the LADD Unblock window (FR24's bottom bar): in localStorage, so both this script and the page-world
   // part read them synchronously at document start; the page part is told of a change at once ('opts')
   const OPT_KEY = 'tweeks.fr24.ladd.opts1';
@@ -17412,15 +17418,36 @@ div:has(>[data-testid="floating-button-wrapper__upgrade"]:only-child){display:no
   // (1.4.3) FR24's note under its search results - "You can visit our blog for a complete guide to using search." - taken
   // away wherever the search box is (the map, the data pages, the player, the app): the box around it, its text and
   // nothing else
+  // (1.4.6: only the note's own box - its words and an icon beside them - never a box it sits in alone. FR24 shows the note
+  // with no results yet - the phone's search page as it opens, the dropdown before its first answer - and the box round it
+  // then was the results' own box, empty: hidden with the note, the results FR24 then drew in it were never seen. On a
+  // phone the search found nothing at all, on a computer now and then. A box hidden here that has anything else in it now
+  // is shown again)
   const SEARCH_BLOG = /visit\s+our\s+blog\b[\s\S]{0,80}\bguide\s+to\s+using\s+search/i;
+  const SEARCH_BOX_SEL = '[data-testid^="search"], [role="listbox"], [role="dialog"], [role="list"], [role="option"]';
+  // (the note's words, no more than 160 letters, its one link - no results, list, field or button, and not one of FR24's own
+  // named parts of the search)
+  function blogOnly(x) {
+    if (!x || x === document.body || x === document.documentElement || x.nodeType !== 1) return false;
+    const t = (x.textContent || '').trim();
+    return SEARCH_BLOG.test(t) && t.length < 160 && x.querySelectorAll('a').length === 1 && !x.matches(SEARCH_BOX_SEL) && !x.querySelector(SEARCH_BOX_SEL + ', input, button, textarea, select, ul, ol, li');
+  }
+  // (a part of the note's box beside its words: its icon - a letter or two, no link)
+  const notePart = x => (x.textContent || '').trim().length <= 3 && !x.querySelector('a, input, button') && x.tagName !== 'A';
   function hideSearchBlog(scope) {
-    if (!opt.on || !scope) return 0;
+    if (!scope) return 0;
+    // (hidden before and no longer the note's alone - FR24 has put its results or anything else in it: shown again)
+    for (const el of document.querySelectorAll('[data-tl-search-blog]')) if (!opt.on || !blogOnly(el)) { el.style.removeProperty('display'); delete el.dataset.tlSearchBlog; }
+    if (!opt.on) return 0;
     let n = 0;
     for (const a of scope.querySelectorAll('a[href*="blog"]')) {
-      let el = a.parentElement; if (!el || !SEARCH_BLOG.test(el.textContent || '')) continue;
-      // (up to the note's own box: the one whose text is the note's alone - its one link, no results, nothing else)
-      const own = x => !!x && x !== scope && x !== document.body && SEARCH_BLOG.test(x.textContent || '') && (x.textContent || '').trim().length < 160 && x.querySelectorAll('a').length === 1 && !x.querySelector('[data-testid^="search__result"], input, button');
-      for (let i = 0; i < 5 && own(el.parentElement); i++) el = el.parentElement;
+      let el = a.parentElement; if (!blogOnly(el) || el === scope) continue;
+      // (up to the note's own box: one that holds the note and its icon - never a box with the note alone in it)
+      for (let i = 0; i < 3; i++) {
+        const up = el.parentElement;
+        if (!up || up === scope || !blogOnly(up) || up.children.length < 2 || [...up.children].some(c => c !== el && !notePart(c))) break;
+        el = up;
+      }
       if (el.dataset.tlSearchBlog) continue;
       el.dataset.tlSearchBlog = '1'; el.style.setProperty('display', 'none', 'important'); n++;
     }
@@ -17464,7 +17491,8 @@ div:has(>[data-testid="floating-button-wrapper__upgrade"]:only-child){display:no
     for (let t = w.nextNode(); t; t = w.nextNode()) {
       if (!OG_PROMO.test(t.nodeValue || '')) continue;
       let box = t.parentElement;
-      for (let up = t.parentElement, i = 0; up && up !== scope && i < 6; up = up.parentElement, i++) if (up.querySelector('button, a') && (up.textContent || '').length < 600) { box = up; break; }
+      // (1.4.6: never a box with the list's rows in it - a short list beside the note is not the note's box)
+      for (let up = t.parentElement, i = 0; up && up !== scope && i < 6; up = up.parentElement, i++) { if (up.querySelector('li, [data-testid^="airport-panel__schedules"], [id^="airport_schedule_"]')) break; if (up.querySelector('button, a') && (up.textContent || '').length < 600) { box = up; break; } }
       if (box && !box.dataset.tlOgPromo) { box.dataset.tlOgPromo = '1'; box.style.setProperty('display', 'none', 'important'); n++; }
     }
     return n;
@@ -19307,6 +19335,9 @@ div:has(>[data-testid="floating-button-wrapper__upgrade"]:only-child){display:no
     const airlineOf = cs => { const c = /^([A-Z]{3})\d/.exec(String(cs || '').toUpperCase()); return (c && fr24.byIcao.get(c[1])) || 0; };
     for (let r of rows) {
       if (r.drop || spanElsewhere(r, apId, kind)) continue;
+      // (1.4.6: a rebuilt row's flight number - its airline callsign's, as FR24's own rows and map showed it: EZY308P at
+      // Belfast was "EZY308P" and its card "Flight N/A". Matched by it to FR24's own row of that number too)
+      if ((r.src === 'log' || r.src === 'live') && !r.num) { const fn = rowCsNum(r); if (fn) r = Object.assign({}, r, { num: fn }); }
       const who = [r.cs, r.reg && r.reg.replace(/-/g, ''), r.hex, r.num && 'N:' + r.num].filter(Boolean).map(s => String(s).toUpperCase());
       // (the same flight from a lesser source: what the row shown lacks - the other airport, FR24's flight id, the
       // aircraft - taken from it. G-PTRK's own FR24 row "N/A", its rebuilt track landed somewhere)
@@ -19320,7 +19351,9 @@ div:has(>[data-testid="floating-button-wrapper__upgrade"]:only-child){display:no
       // airline, from or to the same airport, within 45 minutes: the nearest one)
       if (!dup && (r.src === 'log' || r.src === 'live') && r.ap) {
         const al = airlineOf(r.cs), c = al ? byRoute.get(al + ':' + r.ap) : null;
-        if (c) dup = c.filter(x => !x.took && Math.abs(x.t - r.t) < 2700).sort((x, y) => Math.abs(x.t - r.t) - Math.abs(y.t - r.t))[0] || null;
+        // (1.4.6: never FR24's row of another flight number - two of an airline's flights from one airport within 45
+        // minutes, the blocked one's row was taken into the other's and was missing from the board)
+        if (c) dup = c.filter(x => !x.took && Math.abs(x.t - r.t) < 2700 && !(x.num && r.num && x.num !== r.num)).sort((x, y) => Math.abs(x.t - r.t) - Math.abs(y.t - r.t))[0] || null;
       }
       if (dup) {
         const o = out[dup.i];
@@ -19377,13 +19410,49 @@ div:has(>[data-testid="floating-button-wrapper__upgrade"]:only-child){display:no
       out.push(r);
       const ent = { t: r.t, i: out.length - 1, ts: [r.est, r.sch, r.t].filter(v => v > 0), act: rowActual(r), ap: (r.nat && r.nat.airportId) || r.ap || 0 }; if (r.fid) byFid.set(r.fid, ent); for (const w of who) (byWho.get(w) || byWho.set(w, []).get(w)).push(ent);
       if (r.cs) (byCs.get(String(r.cs).toUpperCase()) || byCs.set(String(r.cs).toUpperCase(), []).get(String(r.cs).toUpperCase())).push(ent);
-      if (r.src === 'fr24' || r.src === 'sched') { const al = (r.nat && r.nat.airlineId) || r.alId, ap = (r.nat && r.nat.airportId) || r.ap; if (al && ap) (byRoute.get(al + ':' + ap) || byRoute.set(al + ':' + ap, []).get(al + ':' + ap)).push({ t: r.sch || r.t, i: out.length - 1 }); }
+      if (r.src === 'fr24' || r.src === 'sched') { const al = (r.nat && r.nat.airlineId) || r.alId, ap = (r.nat && r.nat.airportId) || r.ap; if (al && ap) (byRoute.get(al + ':' + ap) || byRoute.set(al + ':' + ap, []).get(al + ':' + ap)).push({ t: r.sch || r.t, i: out.length - 1, num: clean(r.num || (r.nat && r.nat.flight && r.nat.flight.number)).toUpperCase() }); }
     }
     return out;
+  }
+  // (1.4.6) A rebuilt row's flight number: its airline callsign's (three letters and a number - not a registration), as
+  // known here now - the monitor's, those FR24's rows showed this browser, a numbered callsign's IATA form ('' none yet)
+  const rowCsNum = r => { const cs = clean(r.cs).toUpperCase(); return /^[A-Z]{3}\d[A-Z0-9]{0,4}$/.test(cs) && cs !== clean(r.reg).toUpperCase().replace(/-/g, '') ? fnKnown(cs) : ''; };
+  // (and its scheduled times, from FR24's schedules of that number as the monitor kept them, else its timetable - only
+  // where they fit the flight: the row's card said "Scheduled departure N/A", "Scheduled arrival N/A")
+  function rowSchedule(r, apId, kind) {
+    if (!(r.src === 'log' || r.src === 'live') || !r.num || r.std || r.sta) return null;
+    const arr = kind === 'arrivals', here = { id: apId }, there = r.ap ? { id: r.ap } : null, t2 = fin(r.t2) && r.t2 > 1e9 ? r.t2 : 0;
+    const leg = { fid: r.fid && /^[0-9a-f]{5,12}$/i.test(r.fid) ? String(r.fid).toLowerCase() : '', from: arr ? there : here, to: arr ? here : there, tOff: arr ? t2 : r.t, tOn: arr ? r.t : t2, tStart: arr ? t2 : r.t, ended: !!(arr ? r.t : t2) };
+    const s = schedOfLeg(leg, r.num);
+    return s && (s.std || s.sta) ? s : null;
+  }
+  // (the rows' flight numbers and scheduled times - asked for where not known here yet, the board sent again when any came:
+  // once a day a callsign, once an hour a number)
+  const boardFnBusy = new Set();
+  function boardNums(apId, b, rows) {
+    const cs = [], fns = new Set(); let lo = Infinity, hi = 0;
+    for (const r of rows) {
+      if (!(r.src === 'log' || r.src === 'live')) continue;
+      if (!r.num) { const c = clean(r.cs).toUpperCase(); if (/^[A-Z]{3}\d[A-Z0-9]{0,4}$/.test(c)) cs.push(c); continue; }
+      if (!r.std && !r.sta) { fns.add(r.num); lo = Math.min(lo, r.t); hi = Math.max(hi, r.t); }
+    }
+    if ((!cs.length && !fns.size) || boardFnBusy.has(apId)) return;
+    boardFnBusy.add(apId);
+    Promise.all([cs.length ? csFlightNumbers(cs) : 0, fns.size ? fnSchedules([...fns], lo - 86400, hi + 86400) : 0])
+      .then(([n1, n2]) => { boardFnBusy.delete(apId); if ((n1 || n2) && boardAsked.has(apId) && now() - boardAsked.get(apId) < 20 * 60000) boardSend(apId, b); })
+      .catch(e => { boardFnBusy.delete(apId); log('board flight numbers', String(e && e.message || e)); });
+  }
+  // (each row of a list boardList made - its own copies - with its scheduled times where rowSchedule finds them)
+  function rowsScheduled(list, apId, kind) {
+    for (const r of list) { const s = rowSchedule(r, apId, kind); if (!s) continue; if (s.std) r.std = s.std; if (s.sta) r.sta = s.sta; const sc = kind === 'arrivals' ? s.sta : s.std; if (sc) r.sch = sc; }
+    return list;
   }
   const boardTags = new Map();     // callsign / registration of a remembered row -> its aircraft's flags (the board tags)
   function boardSend(apId, b) {
     const pre = boardPrefixes(Object.values(b.arr).concat(Object.values(b.dep))), arr = boardList(b.arr, pre, apId, 'arrivals'), dep = boardList(b.dep, pre, apId, 'departures');
+    // (1.4.6: the scheduled times of rebuilt rows given a flight number - FR24's own rows keep theirs)
+    rowsScheduled(arr, apId, 'arrivals'); rowsScheduled(dep, apId, 'departures');
+    try { boardNums(apId, b, arr.concat(dep)); } catch (e) { log('board flight numbers', String(e && e.message || e)); }
     // (and a blocked aircraft's rows say so to the page: their Playback is the ADS-B track's - FR24 has none)
     for (const r of arr.concat(dep)) { const hx = r.hex && store.getHex(r.hex); if (!hx || !(hx.ladd || hx.fr24Blocked || hx.pia || hx.mil)) continue; const t = { hex: r.hex, ladd: !!(hx.ladd || hx.fr24Blocked), pia: !!hx.pia, mil: !!hx.mil }; if (t.ladd) r.blk = 1; for (const k of [r.cs, r.reg]) if (k) boardTags.set(String(k).toUpperCase(), t); }
     if (boardTags.size > 5000) for (const k of [...boardTags.keys()].slice(0, 1000)) boardTags.delete(k);
@@ -19998,10 +20067,12 @@ div:has(>[data-testid="floating-button-wrapper__upgrade"]:only-child){display:no
     // the airport's kept rows (three days each way), then the flights the map tab follows now
     if (!fr24.airlines) await fr24.loadAirlines().catch(() => {});
     const b = await boardFresh(apId), pre = boardPrefixes(Object.values(b.arr).concat(Object.values(b.dep)));
+    // (1.4.6: the rebuilt rows' flight numbers by their callsigns - a second and a half at most)
+    { const cs = Object.values(b.arr).concat(Object.values(b.dep)).filter(r => (r.src === 'log' || r.src === 'live') && !r.num).map(r => clean(r.cs).toUpperCase()).filter(c => /^[A-Z]{3}\d[A-Z0-9]{0,4}$/.test(c)); if (cs.length) await Promise.race([csFlightNumbers(cs).catch(() => 0), sleep(1500)]); }
     // (1.4.0: and its "On ground" from the monitor - each aircraft once: a blocked one followed here as it is followed)
     const ogP = ogRows(apId).catch(() => []);
     const send = (liveRows, og) => {
-      const kept = (m, kind) => boardList(m, pre, apId, kind).filter(r => r.src !== 'fr24' && r.src !== 'sched');
+      const kept = (m, kind) => rowsScheduled(boardList(m, pre, apId, kind).filter(r => r.src !== 'fr24' && r.src !== 'sched'), apId, kind);
       const merge = (list, kind) => { const out = new Map(list.map(r => [r.fid || r.k, r])); for (const r of liveRows) if (r.kind === kind && !spanElsewhere(r, apId, kind)) out.set(r.fid || r.k, r); return [...out.values()]; };
       const gl = liveRows.filter(r => r.kind === 'onGround'), who = new Set(gl.map(r => r.hex || r.reg).filter(Boolean));
       for (const r of og || []) if (!who.has(r.hex) && !who.has(r.reg)) { gl.push(r); who.add(r.hex || r.reg); }
@@ -22788,7 +22859,7 @@ html.tl-pv-play #tl-pv .tl-pv-backpill{display:flex}
   // (the version whose "what's new" was put away, and the one whose dot on the button the window was opened for)
   const UB_SEEN_KEY = 'tweeks.fr24.ladd.seenver', UB_DOT_KEY = 'tweeks.fr24.ladd.dotver';
   // (the newest CHANGELOG section's headlines, written in by build.mjs: { v, items })
-  const UB_WHATS_NEW = {"v":"1.4.5","items":["**Airport boards show the same airport as the logs for helicopters and light aircraft.** For these flights (and any flight with no flight number) FR24 guesses the airport at the other end, and the boards used FR24's guess. M-SKTO's flight of 27 Nov from Truro to Liverpool was shown as \"Perranporth QKA\" on Liverpool's arrivals while its log correctly said Truro (EGHY). The boards now check FR24's airport against the flight's own track, the same way the log does, and use the field the track really came down at. FR24's airport stays unless the track ended more than 5 km from it and at least 3 km nearer another field. The card opened from the row shows the same airport.","**\"On ground\" cards have the aircraft's pictures.** Where FR24 has none (\"Aircraft photo not available\", EI-ENV at Liverpool), the card shows this script's pictures of the aircraft. This works for FR24's own rows and for the monitor's, and takes three seconds at most.","**\"On ground\" cards have every item.** FR24's on-ground card offered only \"Aircraft info\" and \"Playback\". It now also has \"Flight info\", \"Bookmark aircraft\", \"Bookmark flight\", \"Download CSV/KML\" and \"Share\", in FR24's order. The flight number comes from the flight's arrival row on the board, or else from the monitor's flight number for the callsign (\"Landed as RYR90RT\")."]};
+  const UB_WHATS_NEW = {"v":"1.4.6","items":["**Search works on a phone again, and every time on a computer.** Since 1.4.3 the script hid FR24's note under its search results (\"You can visit our blog for a complete guide to using search\"). When FR24 showed that note before any results (its phone search page as it opens, or its dropdown before the first answer), the note sat alone in the box FR24 then puts the results in, and the script hid that whole box. The results FR24 drew in it afterwards were never seen. Only the note's own box is hidden now, and a box hidden earlier is shown again as soon as anything else is put in it.","**Board rows of blocked flights show their flight numbers.** A row the script adds from the monitor's log (EZY308P, G-UZHB, at Belfast on 2 Dec) showed its callsign, and its card said \"Flight N/A\", \"Scheduled departure N/A\" and \"Scheduled arrival N/A\". The row now takes the flight number of its callsign, as the monitor and FR24's own rows have shown it, and its scheduled times from FR24's schedules of that number. The card shows the number and both scheduled times. A callsign whose number is not known yet is asked for once, and the board fills in when the answer comes.","**The \"On ground\" list is never hidden with FR24's note under it.** The note (\"To get more than 1 hour of aircraft on ground history...\") was hidden with the first box round it that had a button in it. With a short list beside the note and no button of the note's own, that box was the list's, and the aircraft on the ground went with it. A box with the list's rows in it is never taken now.","**A blocked flight is no longer lost into another flight's row.** A row of a blocked flight was merged into FR24's row of any flight of the same airline from the same airport within 45 minutes, so one of the two flights was missing from the board. A row with a known flight number is only merged into FR24's row of that same number."]};
   // (an aircraft with an open padlock: FR24's outline style - 24 grid, 1.5 stroke in the text colour)
   const UB_ICON = '<svg data-tl-ub-icon="" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path transform="translate(-1.6 -1.4) scale(.9)" d="M12 2.5c.8 0 1.4.9 1.4 2v4.6l6.6 4v1.8l-6.6-2v4.3l2 1.5v1.5L12 19.3l-3.4.9v-1.5l2-1.5v-4.3l-6.6 2v-1.8l6.6-4V4.5c0-1.1.6-2 1.4-2z"/><rect x="14.75" y="16.25" width="7.5" height="5.75" rx="1.2"/><path d="M16.6 16.25v-1.8a1.9 1.9 0 0 1 3.6-.85"/></svg>';
   const UB_X = '<svg viewBox="0 0 14 14" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" aria-hidden="true"><path d="M1.5 1.5l11 11M12.5 1.5l-11 11"/></svg>';
@@ -24434,7 +24505,7 @@ html.tl-no-strip .tl-strip{display:none!important}
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true }); else start();
   }
   }
-  try { (pageWindow()).__tweeksLadd = { version: VERSION, t144: { schedInfer, iataSeason, tzOffAt, fr24RowScheds, pbFr24Track, pbFr24Merge, onTrailFull, fr24LiveTrail, fr24Full, liveSent }, t143: { pbFr24First, fr24PbParse, fr24TrackSend, fr24TrackSent, pbFr24Track, pbFr24Merge, onTrailFull, fr24LiveSend, fr24LiveTrail, fr24Full, onPbRelated, endsCellsNow: typeof endsCellsNow === 'function' ? endsCellsNow : null, fnSchedules, schedOfLeg, wantScheds, legRowHtml, csFnMemo }, oaTest: { buildAirports, oaSet, closestOf, oaPageRef, oaIdNear, learnSite, oaAp, oaCity, apById, fr24Ap }, msgCount, datalinkPlan, planSpent, schedPlan, datalinkRoutes, surgeNow, morphHtml, photoJob, photosOut, monPhotos, routeSearch, onNeedNaRoutes, onTopNeed, naFromTrail, naWanted, fr24Trail, schedOf, trailFor, get shownId() { return shownId; }, posStats, get bridgeV() { return bridgeV; }, hexOfId, currentPos, idHex, engine: ENGINE, live, pending, telemetry, store, routeState, planState, globalList, fr24, todayCache, sweep, resolveTargeted, routeFor, composeRoute, composeRoute0, centralOf, calcWhy, calcGot, calcSent, calcAsk, calcFlush, calcEvidence, calcNow, calcExtra, localView, hexCalcId, altsOf, holdTerminal, termHold, worldScan, refreshLists, quickRouteAll, historyPump, histPumped, learnedStore, regCountry, fr24Sched, pubRouted, pubRecs, privatePlace, loadSites, siteNear, sites, onSched, pubMem: () => pubMem, publishRoute, syncPanel, normalizeReadsb, telemOf, noteCands, csOfRec, warmHist, hostStat, wantWx, wxMap, wantNotams, closedMap, estimateEta, nNumberHex, watchList, pollWatch, accStore, accNote, statsHtml, fleetList, checkHealth, health, exportCsv, predictForHex, verifyAgainstList, strikes, revokedIds, fr24Named, noteFr24Named, loadHistory, loadToday, readTrace, classifyTrace, fetchTrace, netState, NETS, sourcesHtml, logGaps, fetchJetphotos, loadRunways, knownLegs, areaCache, pollView, saveSnapshot, boardNoteLegs, boardNoteFlight, boardNoteSched, boardScrub, boardLoad, boardList, naRouteOf, naEvidenceOf, pbWhere, pbFlight, pbSynId, onPbPage, legRowHtml, pbHashPlay, noteNa, naFeed, matchParked, parkedTick, isProv, adopt, recordFromMatch, matchAgainstList, verifyAll, fillAircraftHeader, ownersOut, identityToMonitor, matchByTraces, boardDrain, boardMem, onNeedBoard, operatorOf, shownOwner, enrich, userConfirm, userDestOf, monGet, monPost, monCheck, noteFr24Blocked, monLive, monUp, MON_DEFAULTS, get monBase() { return monBase; }, liveSources, tatSource: TAT_SOURCE, telOut, noteTelOut, reportTel, pbOut, srvIds, pullSrvIds, srvAdopt, reportToMonitor, srvRoute, srvRec, crowdOf, routesOut, routesSent, noteRouteOut, noteRouteWithdrawn, learnFromLeg, learnOutTake, learnOutBack, get learnOutN() { return learnOut.length; }, get feedHdr() { return feedHdr; }, boardMonFill, natRowOf, fnRows, buildSnapshot, bootHold, firAt, loadFir, onAirAsk, pb, onPbFeed, onPbFollow, onPbHex, pbRouteFor, pbMatch, pbFromMonitor, onNeedRoutes, onNeedAirportData, onNeedAirportPanel, liveBoardRows, runwaysOf, parseRunwayEnds, flightsOfCallsign, bootFlightPage, unlockExports, exportFile, rowWindow, hexOfFid, onNeedSearch, osmPick, wantOsmPlace, osmPlaceAt, learnSite, siteIdAt, siteBk, siteRow, apById, operatorIdOf, airlineIdByName, fr24Cat, onHistElsewhere, get viewBox() { return viewBox; }, get selectedId() { return currentId(); }, opt, setOpt, notify, openUnblockWindow, closeUnblockWindow, ensureBarButton, findBar, checkLatest, installKind, sayHello, helloSt, ubBanners, ubOffer, installId, pb141: { pbFlight, pbInfo, csFlightNumber, pbOperator, pbLegNear, pbLegOfPts, pbRunways, fnOlderRows } }; } catch (_) { /* ignore */ }
+  try { (pageWindow()).__tweeksLadd = { version: VERSION, t146: { rowCsNum, rowSchedule, boardNums, boardSend, csFlightNumbers, fnKnown }, t144: { schedInfer, iataSeason, tzOffAt, fr24RowScheds, pbFr24Track, pbFr24Merge, onTrailFull, fr24LiveTrail, fr24Full, liveSent }, t143: { pbFr24First, fr24PbParse, fr24TrackSend, fr24TrackSent, pbFr24Track, pbFr24Merge, onTrailFull, fr24LiveSend, fr24LiveTrail, fr24Full, onPbRelated, endsCellsNow: typeof endsCellsNow === 'function' ? endsCellsNow : null, fnSchedules, schedOfLeg, wantScheds, legRowHtml, csFnMemo }, oaTest: { buildAirports, oaSet, closestOf, oaPageRef, oaIdNear, learnSite, oaAp, oaCity, apById, fr24Ap }, msgCount, datalinkPlan, planSpent, schedPlan, datalinkRoutes, surgeNow, morphHtml, photoJob, photosOut, monPhotos, routeSearch, onNeedNaRoutes, onTopNeed, naFromTrail, naWanted, fr24Trail, schedOf, trailFor, get shownId() { return shownId; }, posStats, get bridgeV() { return bridgeV; }, hexOfId, currentPos, idHex, engine: ENGINE, live, pending, telemetry, store, routeState, planState, globalList, fr24, todayCache, sweep, resolveTargeted, routeFor, composeRoute, composeRoute0, centralOf, calcWhy, calcGot, calcSent, calcAsk, calcFlush, calcEvidence, calcNow, calcExtra, localView, hexCalcId, altsOf, holdTerminal, termHold, worldScan, refreshLists, quickRouteAll, historyPump, histPumped, learnedStore, regCountry, fr24Sched, pubRouted, pubRecs, privatePlace, loadSites, siteNear, sites, onSched, pubMem: () => pubMem, publishRoute, syncPanel, normalizeReadsb, telemOf, noteCands, csOfRec, warmHist, hostStat, wantWx, wxMap, wantNotams, closedMap, estimateEta, nNumberHex, watchList, pollWatch, accStore, accNote, statsHtml, fleetList, checkHealth, health, exportCsv, predictForHex, verifyAgainstList, strikes, revokedIds, fr24Named, noteFr24Named, loadHistory, loadToday, readTrace, classifyTrace, fetchTrace, netState, NETS, sourcesHtml, logGaps, fetchJetphotos, loadRunways, knownLegs, areaCache, pollView, saveSnapshot, boardNoteLegs, boardNoteFlight, boardNoteSched, boardScrub, boardLoad, boardList, naRouteOf, naEvidenceOf, pbWhere, pbFlight, pbSynId, onPbPage, legRowHtml, pbHashPlay, noteNa, naFeed, matchParked, parkedTick, isProv, adopt, recordFromMatch, matchAgainstList, verifyAll, fillAircraftHeader, ownersOut, identityToMonitor, matchByTraces, boardDrain, boardMem, onNeedBoard, operatorOf, shownOwner, enrich, userConfirm, userDestOf, monGet, monPost, monCheck, noteFr24Blocked, monLive, monUp, MON_DEFAULTS, get monBase() { return monBase; }, liveSources, tatSource: TAT_SOURCE, telOut, noteTelOut, reportTel, pbOut, srvIds, pullSrvIds, srvAdopt, reportToMonitor, srvRoute, srvRec, crowdOf, routesOut, routesSent, noteRouteOut, noteRouteWithdrawn, learnFromLeg, learnOutTake, learnOutBack, get learnOutN() { return learnOut.length; }, get feedHdr() { return feedHdr; }, boardMonFill, natRowOf, fnRows, buildSnapshot, bootHold, firAt, loadFir, onAirAsk, pb, onPbFeed, onPbFollow, onPbHex, pbRouteFor, pbMatch, pbFromMonitor, onNeedRoutes, onNeedAirportData, onNeedAirportPanel, liveBoardRows, runwaysOf, parseRunwayEnds, flightsOfCallsign, bootFlightPage, unlockExports, exportFile, rowWindow, hexOfFid, onNeedSearch, osmPick, wantOsmPlace, osmPlaceAt, learnSite, siteIdAt, siteBk, siteRow, apById, operatorIdOf, airlineIdByName, fr24Cat, onHistElsewhere, get viewBox() { return viewBox; }, get selectedId() { return currentId(); }, opt, setOpt, notify, openUnblockWindow, closeUnblockWindow, ensureBarButton, findBar, checkLatest, installKind, sayHello, helloSt, ubBanners, ubOffer, installId, pb141: { pbFlight, pbInfo, csFlightNumber, pbOperator, pbLegNear, pbLegOfPts, pbRunways, fnOlderRows } }; } catch (_) { /* ignore */ }
   log('loaded v' + VERSION);
 
 })();
