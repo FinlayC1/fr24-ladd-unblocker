@@ -4,6 +4,28 @@ All notable changes to the FR24 LADD Unblocker. Versions follow `MAJOR.MINOR.PAT
 
 1.0.0 is the first release. The versions before it are the betas, labelled B: B22.31.12 is version 22.31.12.
 
+## [1.4.6] - 2026-12-06
+
+### In short
+- **Search works on a phone again, and every time on a computer.** Since 1.4.3 the script hid FR24's note under its search results ("You can visit our blog for a complete guide to using search"). When FR24 showed that note before any results (its phone search page as it opens, or its dropdown before the first answer), the note sat alone in the box FR24 then puts the results in, and the script hid that whole box. The results FR24 drew in it afterwards were never seen. Only the note's own box is hidden now, and a box hidden earlier is shown again as soon as anything else is put in it.
+- **Board rows of blocked flights show their flight numbers.** A row the script adds from the monitor's log (EZY308P, G-UZHB, at Belfast on 2 Dec) showed its callsign, and its card said "Flight N/A", "Scheduled departure N/A" and "Scheduled arrival N/A". The row now takes the flight number of its callsign, as the monitor and FR24's own rows have shown it, and its scheduled times from FR24's schedules of that number. The card shows the number and both scheduled times. A callsign whose number is not known yet is asked for once, and the board fills in when the answer comes.
+- **The "On ground" list is never hidden with FR24's note under it.** The note ("To get more than 1 hour of aircraft on ground history...") was hidden with the first box round it that had a button in it. With a short list beside the note and no button of the note's own, that box was the list's, and the aircraft on the ground went with it. A box with the list's rows in it is never taken now.
+- **A blocked flight is no longer lost into another flight's row.** A row of a blocked flight was merged into FR24's row of any flight of the same airline from the same airport within 45 minutes, so one of the two flights was missing from the board. A row with a known flight number is only merged into FR24's row of that same number.
+
+### Fixed
+- `05-ui.js` `hideSearchBlog`: the note's box only - its words and an icon beside them, never a box with the note alone in it nor one of FR24's named search parts (`data-testid="search…"`, a list or dialog); a box marked before that holds anything else now is shown again (`blogOnly`).
+- `05-ui.js` `hideOgPromo`: never a box with rows of the list in it (`li`, FR24's schedule rows).
+- `page.js`: FR24's search answer handed back as FR24 gave it when anything in adding to it fails (it failed the search outright).
+- `06-boards.js` `boardList`: a rebuilt row (`log`, `live`) gets its callsign's number (`rowCsNum`, `fnKnown`); FR24's row of another number is never its duplicate (`byRoute` keeps each row's number).
+
+### Added
+- `06-boards.js` `rowSchedule`, `rowsScheduled`, `boardNums`: the scheduled times of a rebuilt row with a number (`schedOfLeg`: FR24's schedules of the number by its id, else the nearest within three hours whose airports fit, else the timetable); callsigns' numbers (`csFlightNumbers`) and numbers' schedules (`fnSchedules`) asked for the board's rows, the board sent again when any came. The airport data pages' rows get their numbers too (waited for a second and a half at most).
+- `page.js`: a kept row's card (`archDetail`) takes the row's scheduled times; a flight followed here gets its callsign's number on its row and card (`csNum`), the open board read again when it comes; a board's kept rows sent again with numbers or times redraw the board (`archFill`).
+
+### Tests
+- `test/unit_146.cjs` (new): the search note with no results yet (the results' box left, the results drawn in it later seen), the note's words alone in a box, a box hidden before shown again, FR24's named search part; the "On ground" note beside a short list; EZY308P's number from `/csfn`, its row, FR24's U2999 from Manchester ten minutes later kept as its own row, FR24's own U2308 standing for it, a callsign with no number known as before, its STD and STA from `/fnsched` and the timetable, the row sent to the page, the board row and its card, a row with no number as before.
+- `test/unit_143.cjs`: the check that FR24's whole track is read for a row the monitor has only a few points of runs only while the fixture's flights (27 Nov) are within FR24's week. Past it, the rows' own ends still ask FR24's playback, and the count said nothing.
+
 ## [1.4.5] - 2026-11-29
 
 ### In short

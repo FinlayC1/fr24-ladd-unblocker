@@ -216,6 +216,9 @@
     const airlineOf = cs => { const c = /^([A-Z]{3})\d/.exec(String(cs || '').toUpperCase()); return (c && fr24.byIcao.get(c[1])) || 0; };
     for (let r of rows) {
       if (r.drop || spanElsewhere(r, apId, kind)) continue;
+      // (1.4.6: a rebuilt row's flight number - its airline callsign's, as FR24's own rows and map showed it: EZY308P at
+      // Belfast was "EZY308P" and its card "Flight N/A". Matched by it to FR24's own row of that number too)
+      if ((r.src === 'log' || r.src === 'live') && !r.num) { const fn = rowCsNum(r); if (fn) r = Object.assign({}, r, { num: fn }); }
       const who = [r.cs, r.reg && r.reg.replace(/-/g, ''), r.hex, r.num && 'N:' + r.num].filter(Boolean).map(s => String(s).toUpperCase());
       // (the same flight from a lesser source: what the row shown lacks - the other airport, FR24's flight id, the
       // aircraft - taken from it. G-PTRK's own FR24 row "N/A", its rebuilt track landed somewhere)
@@ -229,7 +232,9 @@
       // airline, from or to the same airport, within 45 minutes: the nearest one)
       if (!dup && (r.src === 'log' || r.src === 'live') && r.ap) {
         const al = airlineOf(r.cs), c = al ? byRoute.get(al + ':' + r.ap) : null;
-        if (c) dup = c.filter(x => !x.took && Math.abs(x.t - r.t) < 2700).sort((x, y) => Math.abs(x.t - r.t) - Math.abs(y.t - r.t))[0] || null;
+        // (1.4.6: never FR24's row of another flight number - two of an airline's flights from one airport within 45
+        // minutes, the blocked one's row was taken into the other's and was missing from the board)
+        if (c) dup = c.filter(x => !x.took && Math.abs(x.t - r.t) < 2700 && !(x.num && r.num && x.num !== r.num)).sort((x, y) => Math.abs(x.t - r.t) - Math.abs(y.t - r.t))[0] || null;
       }
       if (dup) {
         const o = out[dup.i];
@@ -286,13 +291,49 @@
       out.push(r);
       const ent = { t: r.t, i: out.length - 1, ts: [r.est, r.sch, r.t].filter(v => v > 0), act: rowActual(r), ap: (r.nat && r.nat.airportId) || r.ap || 0 }; if (r.fid) byFid.set(r.fid, ent); for (const w of who) (byWho.get(w) || byWho.set(w, []).get(w)).push(ent);
       if (r.cs) (byCs.get(String(r.cs).toUpperCase()) || byCs.set(String(r.cs).toUpperCase(), []).get(String(r.cs).toUpperCase())).push(ent);
-      if (r.src === 'fr24' || r.src === 'sched') { const al = (r.nat && r.nat.airlineId) || r.alId, ap = (r.nat && r.nat.airportId) || r.ap; if (al && ap) (byRoute.get(al + ':' + ap) || byRoute.set(al + ':' + ap, []).get(al + ':' + ap)).push({ t: r.sch || r.t, i: out.length - 1 }); }
+      if (r.src === 'fr24' || r.src === 'sched') { const al = (r.nat && r.nat.airlineId) || r.alId, ap = (r.nat && r.nat.airportId) || r.ap; if (al && ap) (byRoute.get(al + ':' + ap) || byRoute.set(al + ':' + ap, []).get(al + ':' + ap)).push({ t: r.sch || r.t, i: out.length - 1, num: clean(r.num || (r.nat && r.nat.flight && r.nat.flight.number)).toUpperCase() }); }
     }
     return out;
+  }
+  // (1.4.6) A rebuilt row's flight number: its airline callsign's (three letters and a number - not a registration), as
+  // known here now - the monitor's, those FR24's rows showed this browser, a numbered callsign's IATA form ('' none yet)
+  const rowCsNum = r => { const cs = clean(r.cs).toUpperCase(); return /^[A-Z]{3}\d[A-Z0-9]{0,4}$/.test(cs) && cs !== clean(r.reg).toUpperCase().replace(/-/g, '') ? fnKnown(cs) : ''; };
+  // (and its scheduled times, from FR24's schedules of that number as the monitor kept them, else its timetable - only
+  // where they fit the flight: the row's card said "Scheduled departure N/A", "Scheduled arrival N/A")
+  function rowSchedule(r, apId, kind) {
+    if (!(r.src === 'log' || r.src === 'live') || !r.num || r.std || r.sta) return null;
+    const arr = kind === 'arrivals', here = { id: apId }, there = r.ap ? { id: r.ap } : null, t2 = fin(r.t2) && r.t2 > 1e9 ? r.t2 : 0;
+    const leg = { fid: r.fid && /^[0-9a-f]{5,12}$/i.test(r.fid) ? String(r.fid).toLowerCase() : '', from: arr ? there : here, to: arr ? here : there, tOff: arr ? t2 : r.t, tOn: arr ? r.t : t2, tStart: arr ? t2 : r.t, ended: !!(arr ? r.t : t2) };
+    const s = schedOfLeg(leg, r.num);
+    return s && (s.std || s.sta) ? s : null;
+  }
+  // (the rows' flight numbers and scheduled times - asked for where not known here yet, the board sent again when any came:
+  // once a day a callsign, once an hour a number)
+  const boardFnBusy = new Set();
+  function boardNums(apId, b, rows) {
+    const cs = [], fns = new Set(); let lo = Infinity, hi = 0;
+    for (const r of rows) {
+      if (!(r.src === 'log' || r.src === 'live')) continue;
+      if (!r.num) { const c = clean(r.cs).toUpperCase(); if (/^[A-Z]{3}\d[A-Z0-9]{0,4}$/.test(c)) cs.push(c); continue; }
+      if (!r.std && !r.sta) { fns.add(r.num); lo = Math.min(lo, r.t); hi = Math.max(hi, r.t); }
+    }
+    if ((!cs.length && !fns.size) || boardFnBusy.has(apId)) return;
+    boardFnBusy.add(apId);
+    Promise.all([cs.length ? csFlightNumbers(cs) : 0, fns.size ? fnSchedules([...fns], lo - 86400, hi + 86400) : 0])
+      .then(([n1, n2]) => { boardFnBusy.delete(apId); if ((n1 || n2) && boardAsked.has(apId) && now() - boardAsked.get(apId) < 20 * 60000) boardSend(apId, b); })
+      .catch(e => { boardFnBusy.delete(apId); log('board flight numbers', String(e && e.message || e)); });
+  }
+  // (each row of a list boardList made - its own copies - with its scheduled times where rowSchedule finds them)
+  function rowsScheduled(list, apId, kind) {
+    for (const r of list) { const s = rowSchedule(r, apId, kind); if (!s) continue; if (s.std) r.std = s.std; if (s.sta) r.sta = s.sta; const sc = kind === 'arrivals' ? s.sta : s.std; if (sc) r.sch = sc; }
+    return list;
   }
   const boardTags = new Map();     // callsign / registration of a remembered row -> its aircraft's flags (the board tags)
   function boardSend(apId, b) {
     const pre = boardPrefixes(Object.values(b.arr).concat(Object.values(b.dep))), arr = boardList(b.arr, pre, apId, 'arrivals'), dep = boardList(b.dep, pre, apId, 'departures');
+    // (1.4.6: the scheduled times of rebuilt rows given a flight number - FR24's own rows keep theirs)
+    rowsScheduled(arr, apId, 'arrivals'); rowsScheduled(dep, apId, 'departures');
+    try { boardNums(apId, b, arr.concat(dep)); } catch (e) { log('board flight numbers', String(e && e.message || e)); }
     // (and a blocked aircraft's rows say so to the page: their Playback is the ADS-B track's - FR24 has none)
     for (const r of arr.concat(dep)) { const hx = r.hex && store.getHex(r.hex); if (!hx || !(hx.ladd || hx.fr24Blocked || hx.pia || hx.mil)) continue; const t = { hex: r.hex, ladd: !!(hx.ladd || hx.fr24Blocked), pia: !!hx.pia, mil: !!hx.mil }; if (t.ladd) r.blk = 1; for (const k of [r.cs, r.reg]) if (k) boardTags.set(String(k).toUpperCase(), t); }
     if (boardTags.size > 5000) for (const k of [...boardTags.keys()].slice(0, 1000)) boardTags.delete(k);
@@ -907,10 +948,12 @@
     // the airport's kept rows (three days each way), then the flights the map tab follows now
     if (!fr24.airlines) await fr24.loadAirlines().catch(() => {});
     const b = await boardFresh(apId), pre = boardPrefixes(Object.values(b.arr).concat(Object.values(b.dep)));
+    // (1.4.6: the rebuilt rows' flight numbers by their callsigns - a second and a half at most)
+    { const cs = Object.values(b.arr).concat(Object.values(b.dep)).filter(r => (r.src === 'log' || r.src === 'live') && !r.num).map(r => clean(r.cs).toUpperCase()).filter(c => /^[A-Z]{3}\d[A-Z0-9]{0,4}$/.test(c)); if (cs.length) await Promise.race([csFlightNumbers(cs).catch(() => 0), sleep(1500)]); }
     // (1.4.0: and its "On ground" from the monitor - each aircraft once: a blocked one followed here as it is followed)
     const ogP = ogRows(apId).catch(() => []);
     const send = (liveRows, og) => {
-      const kept = (m, kind) => boardList(m, pre, apId, kind).filter(r => r.src !== 'fr24' && r.src !== 'sched');
+      const kept = (m, kind) => rowsScheduled(boardList(m, pre, apId, kind).filter(r => r.src !== 'fr24' && r.src !== 'sched'), apId, kind);
       const merge = (list, kind) => { const out = new Map(list.map(r => [r.fid || r.k, r])); for (const r of liveRows) if (r.kind === kind && !spanElsewhere(r, apId, kind)) out.set(r.fid || r.k, r); return [...out.values()]; };
       const gl = liveRows.filter(r => r.kind === 'onGround'), who = new Set(gl.map(r => r.hex || r.reg).filter(Boolean));
       for (const r of og || []) if (!who.has(r.hex) && !who.has(r.reg)) { gl.push(r); who.add(r.hex || r.reg); }

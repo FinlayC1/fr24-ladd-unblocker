@@ -222,7 +222,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     // 27 Nov are older than a day, within FR24's week: asked)
     await sleep(500);
     const pbAsked = w.__asked.filter(a => /flight-playback\.json\?flightId=42bff8f3|flight-playback\.json\?flightId=42bfbcc2/.test(a.u)).length;
-    check('... a row whose flight the monitor has only the scans\' few points of: FR24\'s whole track of it read (to send to the monitor)', Date.now() / 1000 - 1795781132 > 7.5 * 86400 ? pbAsked === 0 : pbAsked >= 1, pbAsked);
+    // (1.4.6: only while the fixture's flights of 27 Nov are within FR24's week - past it, the rows' own ends still ask FR24's
+    // playback of a flight the monitor has short of the ground (fr24TrackEnds, 1.4.2), so the count says nothing of this)
+    if (Date.now() / 1000 - 1795781132 <= 7.5 * 86400) check('... a row whose flight the monitor has only the scans\' few points of: FR24\'s whole track of it read (to send to the monitor)', pbAsked >= 1, pbAsked);
     w.close();
   }
   // ---- the player's track: FR24's own, ADS-B only where FR24 has nothing

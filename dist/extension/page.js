@@ -1,4 +1,4 @@
-// FR24 LADD Unblocker 1.4.5 - the page-world part (see src/page.js)
+// FR24 LADD Unblocker 1.4.6 - the page-world part (see src/page.js)
 (function () {
   'use strict';
   // ------------------------------------------------------------------------------------------------------------
@@ -7,7 +7,7 @@
   function pageInterceptor() {
     'use strict';
     var NS = '__tweeksLaddBridge';
-    var BRIDGE_V = "1.4.5";
+    var BRIDGE_V = "1.4.6";
     if (window[NS]) { try { window[NS].hello(); } catch (e) { /* ignore */ } return; }
     // the switches of the LADD Unblock window (the userscript's; kept in localStorage, so known here at document start,
     // and updated by an 'opts' message when one is changed): everything off - nothing of this part is installed but the
@@ -1772,13 +1772,13 @@
         : route.landed ? { name: 'landed', color: 'green', isAmbiguous: false, live: false }
         : { name: 'estimated', color: sure ? 'green' : 'yellow', isAmbiguous: !sure, live: true };
       return { aircraftType: rec.type || '', airline: rec.operatorName || rec.owner || (rec.mil ? 'Military' : 'Private owner'), airlineId: rec.operatorId || null, airportId: (dep ? route.destId : route.originId) || null, divertedToId: null,
-        estimatedTime: est || sched || null, flight: { callsign: label, id: id.toString(16), number: null }, id: 9000000000 + id, runway: null, scheduledTime: sched || est || null, status: st, __tlAdded: true };
+        estimatedTime: est || sched || null, flight: { callsign: label, id: id.toString(16), number: csNum(label) || null }, id: 9000000000 + id, runway: null, scheduledTime: sched || est || null, status: st, __tlAdded: true };
     }
     function boardDetailFor(id, rec, route, kind, apId, photos) {
       var label = csOf(rec), dep = kind === 'departures';
       var row = boardRowFor(id, rec, route, kind, apId);
       return { data: { aircraft: { category: categoryOf(rec), name: rec.desc || rec.type || null, registration: rec.reg || null, type: rec.type || null }, airline: rec.operatorName || rec.owner || (rec.mil ? 'Military' : 'Private owner'), airlineId: rec.operatorId || null,
-        destinationId: route.destId || (dep ? null : apId), divertedToId: null, flight: { callsign: label, id: id.toString(16), number: null }, id: 9000000000 + id,
+        destinationId: route.destId || (dep ? null : apId), divertedToId: null, flight: { callsign: label, id: id.toString(16), number: row.flight.number }, id: 9000000000 + id,
         images: (photos || []).slice(0, 3).map(boardImage), locationInfo: { belt: null, gate: null, terminal: null }, originId: route.originId || (dep ? apId : null),
         runways: { arrival: { name: null, upsell: false }, departure: { name: null, upsell: false } },
         // scheduled times only from a filed plan (route.std/sta); nothing is invented for a private flight
@@ -1924,6 +1924,8 @@
     function acceptBoardArch(d) {
       var apId = Number(d.apId); if (!apId) return;
       var a = { arr: Array.isArray(d.arr) ? d.arr : [], dep: Array.isArray(d.dep) ? d.dep : [], at: Date.now() }, had = boardArch.get(apId);
+      // (1.4.6: how many rows have a flight number or scheduled times - those that came later, the board read again with them)
+      a.fill = archFill(a.arr) + archFill(a.dep);
       boardArch.set(apId, a);
       var w = archWait.get(apId) || []; archWait.delete(apId); w.forEach(function (fn) { try { fn(a); } catch (e) { /* ignore */ } });
       // (rows added while the board is open: FR24's own re-read shows them)
@@ -1932,7 +1934,7 @@
       // (1.1.2: rows that keep coming - FR24's schedule read, flight-number lookups - redrawn once they have settled, three
       // seconds with nothing new, and not more than every 30 s: each redraw of a week's list was the board building
       // itself again a piece at a time)
-      if (curBoard && curBoard.apId === apId && (!had || had.arr.length !== a.arr.length || had.dep.length !== a.dep.length)) {
+      if (curBoard && curBoard.apId === apId && (!had || had.arr.length !== a.arr.length || had.dep.length !== a.dep.length || had.fill !== a.fill)) {
         if (!had) { archRefreshAt = Date.now(); refreshBoardSoon(); }
         else {
           if (archRefreshT && Date.now() - archRefreshSince < 30000) { oClearTimeout(archRefreshT); archRefreshT = 0; }
@@ -1940,6 +1942,7 @@
         }
       }
     }
+    function archFill(rows) { var n = 0; for (var i = 0; i < rows.length; i++) { var r = rows[i]; if (r && (r.num || r.std || r.sta)) n++; } return n; }
     function archRow(r, kind, apId) {
       // (FR24's own row of the flight, kept as FR24 served it or converted field for field: exactly what its board shows)
       if (r.nat && r.nat.id && r.nat.scheduledTime) { archById.set(r.nat.id, { r: r, kind: kind, apId: apId, fid: r.nat.flight && r.nat.flight.id || ('c' + (hashStr(r.k) % 0x0fffffff).toString(16)), own: !(r.nat.flight && r.nat.flight.id) }); if (archById.size > 8000) archById.delete(archById.keys().next().value); return Object.assign({}, r.nat, { __tlAdded: true, __tlArch: true }); }
@@ -2135,7 +2138,8 @@
           // (a scheduled time only where FR24's own schedule had one: nothing is invented for a private flight)
           // (1.2.7: and the other end's actual time, as kept - an arrival's take-off, a departure's landing: M-PORT's card
           // said "Actual departure N/A" with its take-off from Helsinki known)
-          schedule: { ata: !dep && r.st === 'landed' ? (r.est || r.t) : dep && Number(r.t2) > 0 ? Number(r.t2) : null, atd: dep && r.st === 'departed' ? (r.est || r.t) : !dep && Number(r.t2) > 0 ? Number(r.t2) : null, eta: !dep && r.st === 'estimated' ? (r.est || null) : null, etd: null, sta: !dep && own ? (r.sch || null) : null, std: dep && own ? (r.sch || null) : null },
+          // (1.4.6: a rebuilt row given its flight number: both scheduled times, as FR24's schedules of that number had them)
+          schedule: { ata: !dep && r.st === 'landed' ? (r.est || r.t) : dep && Number(r.t2) > 0 ? Number(r.t2) : null, atd: dep && r.st === 'departed' ? (r.est || r.t) : !dep && Number(r.t2) > 0 ? Number(r.t2) : null, eta: !dep && r.st === 'estimated' ? (r.est || null) : null, etd: null, sta: !dep && own ? (r.sch || null) : !own && Number(r.sta) > 0 ? Number(r.sta) : null, std: dep && own ? (r.sch || null) : !own && Number(r.std) > 0 ? Number(r.std) : null },
           status: { name: r.st || (dep ? 'departed' : 'landed'), color: r.col || 'green', isAmbiguous: false, live: false } }, __tlAdded: true });
       });
     }
@@ -6574,7 +6578,7 @@
           var mine = askSearch(q);     // (asked of the userscript at once, answered while FR24's own search runs)
           return p.then(function (res) {
             // (a route FR24 has nothing for - or no answer at all: the flights worked out here on it, on their own)
-            if (!res.ok) return /^[A-Z0-9]{3,4}\s*[-–—>/]\s*[A-Z0-9]{3,4}$/.test(q) ? mine.then(function (ans) { var rr = routeRows(ans && ans.live), sc = rr.length ? ((ans && ans.rows) || []).filter(function (r) { return r && r.type === 'schedule'; }) : []; if (!rr.length) return res; stats.searchHits += rr.length + sc.length; return jsonResponse(null, { results: rr.concat(sc), stats: { total: { all: rr.length + sc.length, live: rr.length, schedule: sc.length }, count: { live: rr.length, schedule: sc.length } } }); }) : res;
+            if (!res.ok) return /^[A-Z0-9]{3,4}\s*[-–—>/]\s*[A-Z0-9]{3,4}$/.test(q) ? mine.then(function (ans) { var rr = routeRows(ans && ans.live), sc = rr.length ? ((ans && ans.rows) || []).filter(function (r) { return r && r.type === 'schedule'; }) : []; if (!rr.length) return res; stats.searchHits += rr.length + sc.length; return jsonResponse(null, { results: rr.concat(sc), stats: { total: { all: rr.length + sc.length, live: rr.length, schedule: sc.length }, count: { live: rr.length, schedule: sc.length } } }); }).catch(function () { return res; }) : res;
             return Promise.all([res.clone().json(), mine]).then(function (both) {
               // (1.2.1: the live flights FR24 lists with no route - every page, not the map's alone, where none of them is
               // in view: "N/A - N/A" on a data page - their routes from the monitor's own calculation first, a moment at most)
@@ -6609,7 +6613,7 @@
               try { add.concat(more).forEach(function (r) { var t = r.type; j.stats.count[t] = (j.stats.count[t] || 0) + 1; j.stats.total[t] = (j.stats.total[t] || 0) + 1; j.stats.total.all = (j.stats.total.all || 0) + 1; }); } catch (e) { /* ignore */ }
               stats.searchHits += add.length + more.length;
               return jsonResponse(res, j);
-            }, function () { return res; });
+            }, function () { return res; }).catch(function (e) { stats.errors++; stats.lastError = String(e); return res; });   // (1.4.6: anything that fails here: FR24's own answer, never none)
           });
         }
         // detail card of a real FR24 row for a blocked flight: fill what FR24 left empty
@@ -6808,7 +6812,7 @@
               return oaP.then(function (rows) {
                 if (!rows.length || !res || !res.ok) return res;
                 return res.clone().json().then(function (j) { var o = searchMerge(j, rows, q); if (o) stats.oaSearch = (stats.oaSearch || 0) + 1; return o ? jsonResponse(res, o) : res; }, function () { return res; });
-              });
+              }).catch(function (e) { stats.errors++; stats.lastError = String(e); return res; });
             });
           }
         }
@@ -7314,6 +7318,8 @@
       var cs = String((d && d.cs) || '').toUpperCase(), fn = String((d && d.fn) || '').toUpperCase();
       if (!cs || !/^[A-Z0-9]{2,3}\d{1,5}[A-Z]?$/.test(fn)) return;
       csNums.set(cs, fn); try { cardExtras(); } catch (e) { stats.errors++; stats.lastError = String(e); }
+      // (1.4.6: a flight followed here on the open board - its row shows the number)
+      if (curBoard && curBoard.kind !== 'on-grounds') { var on = false; resolved.forEach(function (rec) { if (!on && String(csOf(rec) || '').toUpperCase() === cs) on = true; }); if (on) refreshBoardSoon(); }
     }
     function cardFacts(card) {
       var w = null; try { w = boardWant(card); } catch (e) { w = null; }
